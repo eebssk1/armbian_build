@@ -91,7 +91,7 @@ diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
 index 83b825a0d926..95871a4ae2a9 100644
 --- a/net/ipv4/tcp_input.c
 +++ b/net/ipv4/tcp_input.c
-@@ -5999,6 +5999,7 @@ static bool tcp_prune_ofo_queue(struct sock *sk, const struct sk_buff *in_skb)
+@@ -6030,6 +6030,7 @@ static bool tcp_prune_ofo_queue(struct sock *sk, const struct sk_buff *in_skb)
  static int tcp_prune_queue(struct sock *sk, const struct sk_buff *in_skb)
  {
  	struct tcp_sock *tp = tcp_sk(sk);
@@ -99,7 +99,7 @@ index 83b825a0d926..95871a4ae2a9 100644
  
  	/* Do nothing if our queues are empty. */
  	if (!atomic_read(&sk->sk_rmem_alloc))
-@@ -6014,6 +6015,39 @@ static int tcp_prune_queue(struct sock *sk, const struct sk_buff *in_skb)
+@@ -6045,6 +6046,39 @@ static int tcp_prune_queue(struct sock *sk, const struct sk_buff *in_skb)
  	if (tcp_can_ingest(sk, in_skb))
  		return 0;
  
@@ -136,10 +136,10 @@ index 83b825a0d926..95871a4ae2a9 100644
 +		goto do_not_collapse;
 +	}
 +
- 	tcp_collapse_ofo_queue(sk);
- 	if (!skb_queue_empty(&sk->sk_receive_queue))
- 		tcp_collapse(sk, &sk->sk_receive_queue, NULL,
-@@ -6032,6 +6066,8 @@ static int tcp_prune_queue(struct sock *sk, const struct sk_buff *in_skb)
+ 	/* Collapsing walks both queues and is expensive, and can free
+ 	 * almost nothing. Require at least 1/8 of sk_rcvbuf of new memory
+ 	 * in the receive queues since the previous collapse, otherwise
+@@ -6073,6 +6107,8 @@ static int tcp_prune_queue(struct sock *sk, const struct sk_buff *in_skb)
  	if (tcp_can_ingest(sk, in_skb))
  		return 0;
  
