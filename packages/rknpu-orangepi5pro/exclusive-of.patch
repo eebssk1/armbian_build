@@ -1,0 +1,19 @@
+--- a/src/rknpu_drv.c
++++ b/src/rknpu_drv.c
+@@ -130 +130 @@
+-static const struct rknpu_config rk356x_rknpu_config = {
++static const struct rknpu_config rk356x_rknpu_config __maybe_unused = {
+@@ -164 +164 @@
+-static const struct rknpu_config rk3576_rknpu_config = {
++static const struct rknpu_config rk3576_rknpu_config __maybe_unused = {
+@@ -184,9 +184 @@
+-		.compatible = "rockchip,rk3568-rknn-core",
+-		.data = &rk356x_rknpu_config,
+-	},
+-	{
+-		.compatible = "rockchip,rk3576-rknn-core",
+-		.data = &rk3576_rknpu_config,
+-	},
+-	{
+-		.compatible = "rockchip,rk3588-rknn-core",
++		.compatible = "rockchip,rk3588-rknpu-core",

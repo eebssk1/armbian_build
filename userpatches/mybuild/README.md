@@ -45,6 +45,8 @@ Wi-Fi 使用 NetworkManager 原生连接文件，因为现有自定义脚本移�
 私有模式发布加密 7z 压缩包，启用 AES-256 和文件名加密。
 普通模式发布未加密 xz 压缩包，不执行加密步骤。
 同时发布归档 SHA-256 校验文件，以及已有 Debian 软件包。
+工作流还会用本轮内核和 headers 构建可选的 RKNN 驱动包。两种模式均在同一 Release 单独发布该 deb。
+下载构建标识相同的内核、DTB 和 RKNN 三个包；板上不需要 headers。见[安装说明](../../packages/rknpu-orangepi5pro/README.md#install-and-select-the-driver)。
 归档通过完整性检查后，才删除原始镜像。
 不发布原始镜像、镜像元数据或构建日志。
 

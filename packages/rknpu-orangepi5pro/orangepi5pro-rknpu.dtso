@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+&rknn_core_0 {
+	compatible = "rockchip,rk3588-rknpu-core";
+};
+
+&rknn_core_1 {
+	compatible = "rockchip,rk3588-rknpu-core";
+};
+
+&rknn_core_2 {
+	compatible = "rockchip,rk3588-rknpu-core";
+};

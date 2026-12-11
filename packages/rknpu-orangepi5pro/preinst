@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -e
+case "$1" in install|upgrade) ;; *) exit 0 ;; esac
+
+# Check the existing BSP. Never ask apt to replace a board's BSP for this driver.
+. /etc/os-release
+if [ "${VERSION_CODENAME:-}" != trixie ] ||
+	[ "$(dpkg-query -W -f='${db:Status-Status}' armbian-bsp-cli-orangepi5pro-edge 2>/dev/null)" != installed ] ||
+	! tr '\000' '\n' < /proc/device-tree/compatible | grep -Fxq xunlong,orangepi-5-pro; then
+	echo 'Install on an Orange Pi 5 Pro with Armbian Trixie and the edge BSP.' >&2
+	exit 1
+fi
+
+overlay=/boot/overlay-user/orangepi5pro-rknpu.dtbo
+if [ -e "$overlay" ] || [ -L "$overlay" ]; then
+	case "$(dpkg-query -S "$overlay" 2>/dev/null)" in
+		"armbian-rknpu-orangepi5pro: $overlay"|"armbian-rknpu-dkms: $overlay") ;;
+		*) echo "Refusing to overwrite unmanaged overlay: $overlay" >&2; exit 1 ;;
+	esac
+fi
+
+modules='/lib/modules/@KERNEL_RELEASE@'
+if [ -d "$modules" ]; then
+	find "$modules" \( -name rknpu.ko -o -name 'rknpu.ko.*' \) -print | while IFS= read -r module; do
+		case "$(dpkg-query -S "$module" 2>/dev/null)" in
+			"armbian-rknpu-orangepi5pro: $module") ;;
+			*) echo "Remove the competing module before installation: $module" >&2; exit 1 ;;
+		esac
+	done
+fi
