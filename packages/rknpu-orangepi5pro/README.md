@@ -87,6 +87,37 @@ The driver package depends on the exact image **package and Debian version**, pl
 Configuration checks the installed image's release and original artifact identifier. It runs `depmod` for that release, not the running kernel.
 You can stage the next kernel on the supported board before rebooting. Do not install in a generic image chroot.
 
+### Recover an interrupted BSP upgrade
+
+Revision `rknpu2` rejects an unpacked edge BSP. Revision `rknpu3` also accepts that state during a combined upgrade.
+The driver never requests a different BSP. It checks the board's device tree, BSP board marker, and OS codename.
+
+Keep the system running. Inspect the current system before changing any packages:
+
+```sh
+dpkg --audit
+dpkg-query -W -f='${binary:Package}\t${Status}\t${Version}\n' base-files armbian-bsp-cli-orangepi5pro-edge \
+    linux-image-edge-rockchip64 linux-dtb-edge-rockchip64 linux-u-boot-orangepi5pro-edge armbian-rknpu-orangepi5pro
+dpkg-query -W -f='${Depends}\n' armbian-bsp-cli-orangepi5pro-edge
+dpkg-query -W -f='${Armbian-Kernel-Version-Family}\n${Armbian-Original-Hash}\n' linux-image-edge-rockchip64
+grep '^VERSION_CODENAME=' /etc/os-release
+grep '^BOARD=' /etc/armbian-release
+tr '\000' '\n' < /proc/device-tree/compatible
+```
+
+1. Expect Trixie, `BOARD=orangepi5pro`, and a separate `xunlong,orangepi-5-pro` entry.
+2. Compare the BSP dependencies against its **original** release deb with `dpkg-deb -f ORIGINAL.deb Depends`.
+   A repacked BSP can hide an unmet dependency. Keep both copies. Use the original BSP with its matching dependencies.
+3. Simulate the repair with `apt-get -s --no-remove --fix-broken install`, including any required trusted local debs in the command.
+   For a same-version replacement, add `--reinstall` and check that apt selects the original local BSP.
+   Stop for missing dependencies, removals, unexpected replacements, or downgrades. Never force the transaction.
+4. Complete the reviewed transaction without RKNN. If all dependencies already match, configure pending packages with `dpkg --configure -a`.
+   Check `dpkg --audit` and verify the BSP, image, DTB and bootloader configured successfully. Do not reboot before verification.
+5. Install only the matching RKNN deb. Even `rknpu2` can install separately once the correct BSP reports `installed`.
+   Its board, OS, file ownership, exact image dependency, kernel release, and build identifier checks must all pass.
+
+### Select RKNN explicitly
+
 The package owns its module under `/lib/modules/<release>/updates/rknpu/` and `/boot/overlay-user/orangepi5pro-rknpu.dtbo`.
 No script edits `/boot/armbianEnv.txt`, blacklists Rocket, loads a module, unbinds a device, or reboots.
 To select RKNN, append `orangepi5pro-rknpu` to the existing space-separated `user_overlays` value in `/boot/armbianEnv.txt`.

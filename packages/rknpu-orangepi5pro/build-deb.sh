@@ -11,6 +11,7 @@ input=$(realpath -e "$2")
 repo=$(realpath -e "$3")
 read -r url commit < "$dir/upstream"
 package=armbian-rknpu-orangepi5pro
+revision=rknpu3
 pkg=$(dpkg-deb -f "$image" Package)
 version=$(dpkg-deb -f "$image" Version)
 k=$(dpkg-deb -f "$image" Armbian-Kernel-Version-Family)
@@ -98,7 +99,7 @@ printf 'Upstream: %s\nCommit: %s\nCopyright: Rockchip Electronics Co., Ltd. and 
 printf 'Image: %s (= %s)\nKernel: %s\nArmbian-Original-Hash: %s\nCompiler: %s\n' "$pkg" "$version" "$k" "$origin" "$expected" > "$doc/kernel-build"
 cat > "$root/DEBIAN/control" <<-EOF
 	Package: $package
-	Version: $version+rknpu2
+	Version: $version+$revision
 	Architecture: arm64
 	Section: kernel
 	Priority: optional
@@ -143,7 +144,7 @@ for script in postinst postrm; do
 	EOF
 done
 chmod 0755 "$root/DEBIAN/preinst" "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
-deb=${package}_${version#*:}+rknpu2_arm64__${origin:-$k}.deb
+deb=${package}_${version#*:}+${revision}_arm64__${origin:-$k}.deb
 dpkg-deb --root-owner-group --build "$root" "$work/$deb"
 bash "$dir/check-overlay.sh" "$work/$deb" "$work/image/$dtb"
 mv -f -- "$work/$deb" "$out/$deb"

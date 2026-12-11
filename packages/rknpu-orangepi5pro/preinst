@@ -3,14 +3,20 @@
 set -e
 case "$1" in install|upgrade) ;; *) exit 0 ;; esac
 
-# Check the existing BSP. Never ask apt to replace a board's BSP for this driver.
+die() { echo "RKNN: $*" >&2; exit 1; }
+[ -r /etc/os-release ] || die 'Cannot read /etc/os-release.'
+unset VERSION_CODENAME
 . /etc/os-release
-if [ "${VERSION_CODENAME:-}" != trixie ] ||
-	[ "$(dpkg-query -W -f='${db:Status-Status}' armbian-bsp-cli-orangepi5pro-edge 2>/dev/null)" != installed ] ||
-	! tr '\000' '\n' < /proc/device-tree/compatible | grep -Fxq xunlong,orangepi-5-pro; then
-	echo 'Install on an Orange Pi 5 Pro with Armbian Trixie and the edge BSP.' >&2
-	exit 1
-fi
+[ "${VERSION_CODENAME:-}" = trixie ] || die "Expected Trixie; VERSION_CODENAME=${VERSION_CODENAME:-missing}."
+tr '\000' '\n' < /proc/device-tree/compatible | grep -Fxq xunlong,orangepi-5-pro ||
+	die 'Device tree does not identify an Orange Pi 5 Pro.'
+grep -Fxq BOARD=orangepi5pro /etc/armbian-release || die 'Expected BOARD=orangepi5pro in /etc/armbian-release.'
+
+# Check the existing edge BSP without asking apt to install it. It can be mid-upgrade.
+bsp=armbian-bsp-cli-orangepi5pro-edge
+status=$(dpkg-query -W -f='${Status}' "$bsp" 2>/dev/null) || status='not present'
+printf '%s\n' "$status" | grep -Eq '^(install|hold) ok (installed|unpacked|triggers-awaited|triggers-pending)$' ||
+	die "Expected a healthy unpacked or installed $bsp; dpkg reports: $status."
 
 overlay=/boot/overlay-user/orangepi5pro-rknpu.dtbo
 if [ -e "$overlay" ] || [ -L "$overlay" ]; then
