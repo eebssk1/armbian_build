@@ -55,6 +55,34 @@ Wi-Fi 使用 NetworkManager 原生连接文件，因为现有自定义脚本移�
 每次只上传当前模式对应的镜像格式。
 已有 Release 附件不受影响。手动清理不再需要的历史产物。
 
+## 已装系统跨版本升级
+
+先确认系统是 Orange Pi 5 Pro、edge、Trixie、arm64。升级 BSP 时，从同一次构建下载两项：
+
+- 原版 `armbian-bsp-cli-orangepi5pro-edge`。
+- 配套的 `base-files`。Armbian 的构建名为 `armbian-base-files`，Debian 包名仍是 `base-files`。
+
+BSP 要求 `base-files (>= BSP版本)`。旧系统的 Armbian 版本不足时，两包须在同一次升级中提交。
+配套包版本包含 BSP 版本、Debian 上游版本和 `-trixie` 后缀。不要用 Debian 同名 Essential 包替代。
+同一标签可能保留多次构建的附件。用对应 Actions 运行的 `Paired release assets` 记录核对两个完整文件名。
+若无法辨别本批文件，请停止。不要混用其他板、发行版或本地 fixed 包。
+
+在空目录中，将选定的两个下载文件分别保存为 `bsp.deb` 和 `base-files.deb`。以下命令只读，不安装：
+
+```sh
+dpkg --audit
+dpkg-query -W base-files armbian-bsp-cli-orangepi5pro-edge
+dpkg-deb -f ./bsp.deb Package Version Architecture Depends Armbian-Original-Hash
+dpkg-deb -f ./base-files.deb Package Version Architecture Essential Armbian-Original-Hash
+apt-get -s --no-remove install ./bsp.deb ./base-files.deb
+```
+
+同步升级内核和 RKNN 时，将同一内核标识的 image、DTB 和修复版 RKNN 的确切本地路径加入模拟。
+不要安装整个 Release。普通依赖仍需已安装或可从配置的 Trixie 源取得。此配套不是离线仓库。
+若模拟要求移除包、依赖未满足，或选中的不是目标版本，请停止。
+若系统已有包解包未配置，保持当前启动，不要重启、强制配置或修改 Depends。
+缺少可信配套包时等待新 Release；包齐后再按 [RKNN 恢复说明](../../packages/rknpu-orangepi5pro/README.md#recover-an-interrupted-bsp-upgrade)核对整批。
+
 ## 本地构建
 
 私有构建需将上述六项机密导出为环境变量。
