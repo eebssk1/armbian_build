@@ -1,0 +1,26 @@
+--- a/fs/ocfs2/dlm/dlmdomain.c
++++ b/fs/ocfs2/dlm/dlmdomain.c
+@@ -961,7 +961,7 @@
+ {
+ 	char *remote = qr->qr_regions;
+ 	char *l, *r;
+-	int localnr, i, j, foundit;
++	int max_regions, localnr, i, j, foundit;
+ 	int status = 0;
+ 
+ 	if (!o2hb_global_heartbeat_active()) {
+@@ -996,8 +996,12 @@
+ 		r += O2HB_MAX_REGION_NAME_LEN;
+ 	}
+ 
+-	localnr = min(O2NM_MAX_REGIONS, locallen/O2HB_MAX_REGION_NAME_LEN);
+-	localnr = o2hb_get_all_regions(local, (u8)localnr);
++	max_regions = min(O2NM_MAX_REGIONS, locallen / O2HB_MAX_REGION_NAME_LEN);
++	localnr = o2hb_get_all_regions(local, max_regions);
++	if (localnr < 0 || localnr > max_regions) {
++		status = -EINVAL;
++		goto bail;
++	}
+ 
+ 	/* compare local regions with remote */
+ 	l = local;
