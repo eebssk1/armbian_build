@@ -42,6 +42,7 @@ Dockerfile
 .dockerignore
 
 # scratch validation trees
+/.aim/memory.jsonl
 /scratch_verify/
 /scratch_kcheck/
 /scratch_patches/

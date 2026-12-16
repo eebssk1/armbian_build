@@ -88,6 +88,11 @@ function compile_kernel() {
 	declare version
 	version=$(grab_version "$kernel_work_dir")
 
+	# Keep the compiler check and kernel make calls on the same toolchain.
+	if [[ "${KERNEL_COMPILER}" == clang && -n "${KERNEL_LLVM_BIN:-}" ]]; then
+		local -x PATH="${KERNEL_LLVM_BIN}:${PATH}"
+	fi
+
 	# log the kernel toolchain version
 	LOG_SECTION="kernel_determine_toolchain" do_with_logging do_with_hooks kernel_determine_toolchain
 

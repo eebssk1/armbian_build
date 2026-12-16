@@ -2,6 +2,18 @@ name: own build
 
 on:
   workflow_dispatch:
+    inputs:
+      kernel_compiler:
+        description: Kernel compiler
+        type: choice
+        default: clang
+        options:
+          - clang
+          - gcc
+      thin_lto:
+        description: Enable ThinLTO for Clang
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -51,19 +63,35 @@ jobs:
           cd $HOME
           curl -L 'https://github.com/eebssk1/aio_tc_build/releases/latest/download/aarch64-linux-gnu-cross.tb2' | tar --bz -x
       - name: Build
+        shell: bash
+        env:
+          KERNEL_CHOICE: ${{ inputs.kernel_compiler }}
+          THIN_LTO: ${{ inputs.thin_lto }}
         run: |
           echo VER=$(cat VERSION) >> $GITHUB_ENV
           export PATH=$HOME/aarch64-linux-gnu/bin:$PWD/fake:$PATH
           export CCACHE_SLOPPINESS="locale,time_macros,include_file_mtime,file_stat_matches"
           export CCACHE_COMPRESSLEVEL=2
           hash -r
-          export KERNEL_EXTRA_CFLAGS='-fipa-pta -D__1ENABLE_AGGRESSIVE_GRAPHITE9__ -march=armv8.2-a+dotprod+crypto+rcpc -mtune=cortex-a76.cortex-a55'
+          kernel_args=()
+          llvm_bin=
+          if [[ $KERNEL_CHOICE == clang ]]; then
+            curl -fL --retry 3 'https://github.com/eebssk1/aio_tc_build/releases/download/20261210_llvm/LLVM-23.1.7-Linux-x64-SBr-HWt-RT6.tb2' | tar -xjf - -C "$RUNNER_TEMP"
+            llvm_bin="$RUNNER_TEMP/LLVM-23.1.7-Linux-x86_64-SandyBridge-RT6/bin"
+            for tool in clang clang++ ld.lld llvm-{ar,link,nm,objcopy,objdump,readelf,strip}; do
+              test -x "$llvm_bin/$tool"
+            done
+            kernel_args=(KERNEL_COMPILER=clang "KERNEL_LLVM_BIN=$llvm_bin" "MYBUILD_THINLTO=$THIN_LTO")
+            export KERNEL_EXTRA_CFLAGS='-D__1ENABLE_AGGRESSIVE_GRAPHITE9__ -march=armv8.2-a+dotprod+crypto+rcpc -mtune=cortex-a76'
+          else
+            export KERNEL_EXTRA_CFLAGS='-fipa-pta -D__1ENABLE_AGGRESSIVE_GRAPHITE9__ -march=armv8.2-a+dotprod+crypto+rcpc -mtune=cortex-a76.cortex-a55'
+          fi
           # Keep the release directory writable by the runner after the privileged image build.
           mkdir -p output/debs
           rm -f output/debs/.mybuild-release-inputs
-          ./compile.sh mybuild MYBUILD_RELEASE_DEBS=yes PREFER_DOCKER=no USE_CCACHE=yes BOARD=orangepi5pro BRANCH=edge BUILD_DESKTOP=no BUILD_MINIMAL=yes EXPERT=yes RELEASE=trixie NETWORKING_STACK=network-manager COMPRESS_OUTPUTIMAGE=sha,img ATF_COMPILE=yes ARTIFACT_IGNORE_CACHE="yes" DOWNLOAD_MIRROR="china" NAMESERVER="223.5.5.5" CLEAN_LEVEL="make,images,alldebs,oldcache" KERNEL_CONFIGURE=no
+          ./compile.sh mybuild "${kernel_args[@]}" MYBUILD_RELEASE_DEBS=yes PREFER_DOCKER=no USE_CCACHE=yes BOARD=orangepi5pro BRANCH=edge BUILD_DESKTOP=no BUILD_MINIMAL=yes EXPERT=yes RELEASE=trixie NETWORKING_STACK=network-manager COMPRESS_OUTPUTIMAGE=sha,img ATF_COMPILE=yes ARTIFACT_IGNORE_CACHE="yes" DOWNLOAD_MIRROR="china" NAMESERVER="223.5.5.5" CLEAN_LEVEL="make,images,alldebs,oldcache" KERNEL_CONFIGURE=no
           bash .github/scripts/stage-mybuild-core.sh output/debs "$(cat VERSION)"
-          KCFLAGS="$KERNEL_EXTRA_CFLAGS" bash .github/scripts/build-release-rknpu.sh output/debs
+          PATH="${llvm_bin:+$llvm_bin:}$PATH" KCFLAGS="$KERNEL_EXTRA_CFLAGS" bash .github/scripts/build-release-rknpu.sh output/debs
       - name: Encrypt images
         if: steps.first_boot.outputs.image_format == '7z'
         env:
