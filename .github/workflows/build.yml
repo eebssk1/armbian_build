@@ -39,7 +39,7 @@ jobs:
           sudo apt-get -y update
           sudo apt-get -y dist-upgrade --autoremove --purge --ignore-missing -o APT::Get::Fix-Broken=false
           sudo pip3 uninstall -y pylibfdt || true
-          sudo apt-get install -y swig libfdt-dev 7zip
+          sudo apt-get install -y swig libfdt-dev 7zip cmake build-essential libdw-dev libelf-dev zlib1g-dev libbpf1
       - name: update fdt
         if: false
         run: |
@@ -62,6 +62,16 @@ jobs:
         run: |
           cd $HOME
           curl -L 'https://github.com/eebssk1/aio_tc_build/releases/latest/download/aarch64-linux-gnu-cross.tb2' | tar --bz -x
+      - name: Prepare pahole 1.32
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          # v1.32 handles DW_OP_plus_uconst for merged globals (4783a4ddd474).
+          git clone --depth 1 --branch v1.32 https://github.com/acmel/dwarves.git dwarves
+          test "$(git -C dwarves rev-parse HEAD)" = fa725d687ce3a712ef296b46bc63ea57ef466014
+          chrt --batch 0 nice -n 5 cmake -S dwarves -B pahole-build -DCMAKE_BUILD_TYPE=Release -DLIBBPF_EMBEDDED=ON
+          chrt --batch 0 nice -n 5 cmake --build pahole-build --target pahole --parallel 4
+          test "$(env -i "$PWD/pahole-build/pahole" --version)" = v1.32
       - name: Build
         shell: bash
         env:
@@ -75,7 +85,8 @@ jobs:
           hash -r
           source userpatches/mybuild/kernel-flags.sh
           kernel_flags=$(mybuild_kernel_flags "$KERNEL_CHOICE")
-          kernel_args=("MYBUILD_TUNE=$KERNEL_CHOICE")
+          pahole="$RUNNER_TEMP/pahole-build/pahole"
+          kernel_args=("MYBUILD_TUNE=$KERNEL_CHOICE" "MYBUILD_PAHOLE=$pahole")
           llvm_bin=
           if [[ $KERNEL_CHOICE == clang ]]; then
             curl -fL --retry 3 'https://github.com/eebssk1/aio_tc_build/releases/download/20261210_llvm/LLVM-23.1.7-Linux-x64-SBr-HWt-RT6.tb2' | tar -xjf - -C "$RUNNER_TEMP"
@@ -90,7 +101,7 @@ jobs:
           rm -f output/debs/.mybuild-release-inputs
           ./compile.sh mybuild "${kernel_args[@]}" MYBUILD_RELEASE_DEBS=yes PREFER_DOCKER=no USE_CCACHE=yes BOARD=orangepi5pro BRANCH=edge BUILD_DESKTOP=no BUILD_MINIMAL=yes EXPERT=yes RELEASE=trixie NETWORKING_STACK=network-manager COMPRESS_OUTPUTIMAGE=sha,img ATF_COMPILE=yes ARTIFACT_IGNORE_CACHE="yes" DOWNLOAD_MIRROR="china" NAMESERVER="223.5.5.5" CLEAN_LEVEL="make,images,alldebs,oldcache" KERNEL_CONFIGURE=no
           bash .github/scripts/stage-mybuild-core.sh output/debs "$(cat VERSION)"
-          PATH="${llvm_bin:+$llvm_bin:}$PATH" KCFLAGS="$kernel_flags" bash .github/scripts/build-release-rknpu.sh output/debs
+          PATH="${llvm_bin:+$llvm_bin:}$PATH" KCFLAGS="$kernel_flags" PAHOLE="$pahole" bash .github/scripts/build-release-rknpu.sh output/debs
       - name: Encrypt images
         if: steps.first_boot.outputs.image_format == '7z'
         env:

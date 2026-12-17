@@ -63,6 +63,7 @@ if grep -Fxq CONFIG_IKCONFIG=y "$conf"; then
 fi
 unset MAKEFLAGS KBUILD_OUTPUT KBUILD_EXTMOD_OUTPUT KBUILD_EXTRA_SYMBOLS KBUILD_MODPOST_WARN
 args=(-C "$tree" ARCH=arm64 LOCALVERSION=-edge-rockchip64)
+[[ -z ${PAHOLE:-} ]] || args+=("PAHOLE=$PAHOLE")
 if grep -Fxq CONFIG_CC_IS_CLANG=y "$conf"; then
 	cc=clang; args+=(LLVM=1 CC=clang)
 	expected="Clang $(sed -n 's/^CONFIG_CLANG_VERSION=//p' "$conf")"

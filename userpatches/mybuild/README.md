@@ -8,6 +8,9 @@
 Orange Pi 5 Pro 的 edge 内核关闭 FORTIFY。Clang 另关闭上下文分析。
 工作流默认使用 Clang 和 ThinLTO。可关闭 ThinLTO 或改用 GCC。
 内核和 RKNN 模块共用[调优参数](kernel-flags.sh)。
+工作流固定 pahole 1.32。打包前用宿主的 libbpf1 检查内核 BTF 数据段。
+用 `MYBUILD_PAHOLE` 指定 pahole 1.32 或更新版本的绝对路径。发布构建必须指定此项。
+构建 RKNN 时用 `PAHOLE` 指定同一路径。
 本地复用时，按编译器选择 `MYBUILD_TUNE=clang` 或 `MYBUILD_TUNE=gcc`。
 自定义 `KERNEL_EXTRA_CFLAGS` 时，不指定 `MYBUILD_TUNE`。
 
