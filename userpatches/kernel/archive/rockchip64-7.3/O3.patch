@@ -1,7 +1,7 @@
 diff --git a/Makefile b/Makefile
 --- a/Makefile
 +++ b/Makefile
-@@ -932,9 +932,40 @@
+@@ -932,9 +932,39 @@
  KBUILD_CFLAGS	+= -fno-delete-null-pointer-checks
  
  ifdef CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE
@@ -10,13 +10,12 @@ diff --git a/Makefile b/Makefile
 +KBUILD_CFLAGS += -O3
 +KBUILD_RUSTFLAGS += -Copt-level=3
 +ifdef CONFIG_CC_IS_CLANG
-+perf-groups := regalloc inline unroll knowledge flatten split polly polly-tuning
++perf-groups := regalloc inline unroll knowledge flatten polly polly-tuning
 +perf-regalloc := -regalloc-eviction-max-interference-cutoff=7
 +perf-inline := -inline-threshold=1690 -inlinehint-threshold=1745
 +perf-unroll := -unroll-threshold=1225
 +perf-knowledge := -enable-knowledge-retention=true
 +perf-flatten := -enable-loop-flatten=true -loop-flatten-cost-threshold=3
-+perf-split := -hot-cold-split=true -hotcoldsplit-threshold=4
 +perf-polly := -polly
 +perf-polly-tuning := -polly-invariant-load-hoisting -polly-run-inliner -polly-run-dce
 +KBUILD_CFLAGS += $(foreach g,$(perf-groups),$(call cc-option,\
