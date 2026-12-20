@@ -89,8 +89,8 @@ jobs:
           kernel_args=("MYBUILD_TUNE=$KERNEL_CHOICE" "MYBUILD_PAHOLE=$pahole")
           llvm_bin=
           if [[ $KERNEL_CHOICE == clang ]]; then
-            curl -fL --retry 3 'https://github.com/eebssk1/aio_tc_build/releases/download/20261210_llvm/LLVM-23.1.7-Linux-x64-SBr-HWt-RT6.tb2' | tar -xjf - -C "$RUNNER_TEMP"
-            llvm_bin="$RUNNER_TEMP/LLVM-23.1.7-Linux-x86_64-SandyBridge-RT6/bin"
+            curl -fL --retry 3 'https://github.com/eebssk1/aio_tc_build/releases/download/20261220_llvm/LLVM-23.1.8-Linux-x64-SBr-HWt-RT6.tb2' | tar -xjf - -C "$RUNNER_TEMP"
+            llvm_bin="$RUNNER_TEMP/llvm-23.1.8-linux-x86_64-rt6/bin"
             for tool in clang clang++ ld.lld llvm-{ar,link,nm,objcopy,objdump,readelf,strip}; do
               test -x "$llvm_bin/$tool"
             done
