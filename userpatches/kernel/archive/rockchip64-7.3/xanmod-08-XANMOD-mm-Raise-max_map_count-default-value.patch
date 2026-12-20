@@ -10,10 +10,10 @@ Signed-off-by: Alexandre Frade <kernel@xanmod.org>
  2 files changed, 7 insertions(+), 6 deletions(-)
 
 diff --git a/Documentation/admin-guide/sysctl/vm.rst b/Documentation/admin-guide/sysctl/vm.rst
-index 900f5ee559c5..7a88a6844e19 100644
+index 5b318d17aa4b..a6d8bfa42ae0 100644
 --- a/Documentation/admin-guide/sysctl/vm.rst
 +++ b/Documentation/admin-guide/sysctl/vm.rst
-@@ -534,7 +534,7 @@
+@@ -470,7 +470,7 @@
  programs, particularly malloc debuggers, may consume lots of them,
  e.g., up to one or two maps per allocation.
  
@@ -23,7 +23,7 @@ index 900f5ee559c5..7a88a6844e19 100644
  
  mem_profiling
 diff --git a/include/linux/mm.h b/include/linux/mm.h
-index 9bc0523298d8..aea5a9909fdc 100644
+index 8f55e9abc91e..a0c5c1bc57fe 100644
 --- a/include/linux/mm.h
 +++ b/include/linux/mm.h
 @@ -196,17 +196,18 @@
@@ -48,7 +48,7 @@ index 9bc0523298d8..aea5a9909fdc 100644
 -#define DEFAULT_MAX_MAP_COUNT	(USHRT_MAX - MAPCOUNT_ELF_CORE_MARGIN)
 +#define DEFAULT_MAX_MAP_COUNT	(INT_MAX - MAPCOUNT_ELF_CORE_MARGIN)
  
- extern bool sysctl_workingset_protection;
- extern u8 sysctl_anon_min_ratio;
+ extern unsigned long sysctl_user_reserve_kbytes;
+ extern unsigned long sysctl_admin_reserve_kbytes;
 -- 
 2.47.3
