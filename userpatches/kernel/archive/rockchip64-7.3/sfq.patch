@@ -40,15 +40,19 @@
  
  
  	if (opt->nla_len < nla_attr_size(sizeof(*ctl)))
-@@ -702,6 +703,7 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
+@@ -701,8 +702,10 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
+ 		maxflows = min_t(u32, maxflows, divisor);
  	}
  	if (ctl_v1) {
- 		if (ctl_v1->depth)
+-		if (ctl_v1->depth)
++		if (ctl_v1->depth) {
 +			hook_max = ctl_v1->depth == 1 ? 1 : hook_max;
  			maxdepth = min_t(u32, ctl_v1->depth, SFQ_MAX_DEPTH);
++		}
  		if (p) {
  			red_set_parms(p,
-@@ -716,9 +718,10 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
+ 				      ctl_v1->qth_min, ctl_v1->qth_max,
+@@ -716,9 +719,10 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
  	}
  	if (ctl->limit) {
  		limit = min_t(u32, ctl->limit, maxdepth * maxflows);
@@ -60,7 +64,7 @@
  		sch_tree_unlock(sch);
  		kfree(p);
  		NL_SET_ERR_MSG_MOD(extack, "invalid limit");
-@@ -731,6 +734,8 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
+@@ -731,6 +735,8 @@ static int sfq_change(struct Qdisc *sch, struct nlattr *opt,
  	q->headdrop = headdrop;
  	q->maxdepth = maxdepth;
  	q->maxflows = maxflows;
@@ -69,7 +73,7 @@
  	WRITE_ONCE(q->perturb_period, perturb_period);
  	q->quantum = quantum;
  	q->flags = flags;
-@@ -806,7 +811,9 @@ static int sfq_init(struct Qdisc *sch, struct nlattr *opt,
+@@ -806,7 +812,9 @@ static int sfq_init(struct Qdisc *sch, struct nlattr *opt,
  	q->maxflows = SFQ_DEFAULT_FLOWS;
  	q->quantum = clamp_t(u32, psched_mtu(qdisc_dev(sch)),
  			     256, 1 << 20);
