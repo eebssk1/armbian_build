@@ -41,7 +41,7 @@ systemctl stop --force snapd
 systemctl disable --now snapd.socket
 rm -rf /var/cache/snapd /var/lib/snapd /snap ~/snap
 dpkg --purge firefox xul-ext-ubufox
-apt-get purge --ignore-missing -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mongodb-.*' '^mysql-.*' '^ghc-.*' azure-cli google-chrome-stable firefox powershell hhvm mono-devel libgl1-mesa-dri google-cloud-sdk google-cloud-cli '^firefox.*' snapd snap --autoremove --purge
+apt-get purge --ignore-missing -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' 'php8.*' '^mongodb-.*' '^mysql-.*' '^ghc-.*' azure-cli google-chrome-stable firefox powershell mono-devel libgl1-mesa-dri google-cloud-sdk google-cloud-cli '^firefox.*' snapd snap --autoremove --purge
 apt-get clean
 docker image prune --all --force
 exit 0
