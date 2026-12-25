@@ -1,0 +1,163 @@
+--- a/src/include/rknpu_drv.h
++++ b/src/include/rknpu_drv.h
+@@ -138,2 +138,16 @@ struct rknpu_subcore_data {
+-	struct rknpu_timer timer;
++	struct rknpu_timer timer;
++	/* irq_lock protects devfreq accounting across debug timer resets. */
++	ktime_t devfreq_busy;
++	ktime_t devfreq_start;
++	bool devfreq_active;
+ };
++
++static inline ktime_t rknpu_devfreq_busy_time(const struct rknpu_subcore_data *core,
++					     ktime_t now)
++{
++	ktime_t busy = core->devfreq_busy;
++
++	if (core->devfreq_active)
++		busy += ktime_sub(now, core->devfreq_start);
++	return busy;
++}
+--- a/src/rknpu_devfreq.c
++++ b/src/rknpu_devfreq.c
+@@ -221,4 +221,4 @@
+-static int rknpu_devfreq_get_dev_status(struct device *dev,
+-				      struct devfreq_dev_status *stat)
++/* A NULL status starts a new window without reporting the previous one. */
++static void rknpu_devfreq_sample(struct rknpu_device *rknpu_dev,
++				 struct devfreq_dev_status *stat)
+ {
+-	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
+@@ -229,12 +229 @@
+-	if (!rknpu_dev)
+-		return -EINVAL;
+-
+-	stat->current_frequency = rknpu_dev->current_freq ?
+-				  rknpu_dev->current_freq : RKNPU_FREQ_MIN;
+-
+-	/*
+-	 * Report the utilization actually measured by the per-core load
+-	 * timers instead of "100% whenever power is held": the busiest
+-	 * core drives the frequency need, so one saturated core must not
+-	 * be downclocked just because its neighbors idle.
+-	 */
++	/* Compare per-core deltas, not the largest cumulative totals. */
+@@ -246,4 +235,5 @@
+-		delta = ktime_sub(rknpu_dev->subcore_datas[i].timer.busy_time,
+-				  rknpu_dev->devfreq_last_busy[i]);
+-		rknpu_dev->devfreq_last_busy[i] =
+-			rknpu_dev->subcore_datas[i].timer.busy_time;
++		ktime_t snapshot = rknpu_devfreq_busy_time(
++			&rknpu_dev->subcore_datas[i], now);
++
++		delta = ktime_sub(snapshot, rknpu_dev->devfreq_last_busy[i]);
++		rknpu_dev->devfreq_last_busy[i] = snapshot;
+@@ -255 +245,4 @@
+-	if (busy > total)
++	if (!stat)
++		return;
++
++	if (busy > total)
+@@ -259 +252,19 @@
+-	stat->busy_time = ktime_to_us(busy);
++	stat->busy_time = ktime_to_us(busy);
++	/* simple_ondemand uses a 32-bit divisor after long polling gaps. */
++	while (stat->total_time > U32_MAX) {
++		stat->total_time >>= 1;
++		stat->busy_time >>= 1;
++	}
++}
++
++static int rknpu_devfreq_get_dev_status(struct device *dev,
++				      struct devfreq_dev_status *stat)
++{
++	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++
++	if (!rknpu_dev)
++		return -EINVAL;
++
++	stat->current_frequency = rknpu_dev->current_freq ?
++				  rknpu_dev->current_freq : RKNPU_FREQ_MIN;
++	rknpu_devfreq_sample(rknpu_dev, stat);
+@@ -328,4 +339 @@ int rknpu_devfreq_init(struct rknpu_device *rknpu_dev)
+-	rknpu_dev->devfreq_last_time = ktime_get();
+-	for (i = 0; i < RKNPU_MAX_CORES; i++)
+-		rknpu_dev->devfreq_last_busy[i] =
+-			rknpu_dev->subcore_datas[i].timer.busy_time;
++	rknpu_devfreq_sample(rknpu_dev, NULL);
+@@ -413 +420,0 @@ int rknpu_devfreq_runtime_resume(struct device *dev)
+-	int i;
+@@ -422,4 +429 @@
+-	rknpu_dev->devfreq_last_time = ktime_get();
+-	for (i = 0; i < RKNPU_MAX_CORES; i++)
+-		rknpu_dev->devfreq_last_busy[i] =
+-			rknpu_dev->subcore_datas[i].timer.busy_time;
++	rknpu_devfreq_sample(rknpu_dev, NULL);
+--- a/src/rknpu_job.c
++++ b/src/rknpu_job.c
+@@ -310 +310,7 @@
++static void rknpu_devfreq_stop(struct rknpu_subcore_data *core, ktime_t now)
++{
++	core->devfreq_busy = rknpu_devfreq_busy_time(core, now);
++	core->devfreq_active = false;
++}
++
+ static void rknpu_job_detach_locked(struct rknpu_job *job)
+@@ -313 +319,2 @@
+-	struct rknpu_subcore_data *subcore_data;
++	struct rknpu_subcore_data *subcore_data;
++	ktime_t now = ktime_get();
+@@ -323 +330,2 @@
+-		if (job == subcore_data->job) {
++		if (job == subcore_data->job) {
++			rknpu_devfreq_stop(subcore_data, now);
+@@ -618 +626,2 @@ static inline int rknpu_job_subcore_commit_pc(struct rknpu_job *job,
+-	struct rknpu_device *rknpu_dev = job->rknpu_dev;
++	struct rknpu_device *rknpu_dev = job->rknpu_dev;
++	struct rknpu_subcore_data *core = &rknpu_dev->subcore_datas[core_index];
+@@ -701 +710 @@
+-	    rknpu_dev->subcore_datas[core_index].job != job ||
++	    core->job != job ||
+@@ -739 +748,7 @@
+-	/* Release the PC and immediately clear enable (pulse OPERATION_ENABLE 1 -> 0) */
++	/* A reserved core can still be waiting for its peers. */
++	if (!core->devfreq_active) {
++		core->devfreq_start = ktime_get();
++		core->devfreq_active = true;
++	}
++
++	/* Release the PC and immediately clear enable (pulse OPERATION_ENABLE 1 -> 0) */
+@@ -885,2 +900,4 @@ static void rknpu_job_done(struct rknpu_job *job, int ret, int core_index)
+-		now = ktime_get();
+-		subcore_data->timer.busy_time +=
++		now = ktime_get();
++		/* The IRQ status read can precede the start pulse. */
++		rknpu_devfreq_stop(subcore_data, now);
++		subcore_data->timer.busy_time +=
+@@ -915,2 +932,3 @@
+-	now = ktime_get();
+-	job->hw_elapse_time = ktime_sub(now, job->hw_commit_time);
++	now = ktime_get();
++	rknpu_devfreq_stop(subcore_data, now);
++	job->hw_elapse_time = ktime_sub(now, job->hw_commit_time);
+@@ -1095 +1113,2 @@ static int rknpu_job_recover_device(struct rknpu_device *rknpu_dev,
+-	struct rknpu_job *jobs[RKNPU_MAX_CORES];
++	struct rknpu_job *jobs[RKNPU_MAX_CORES];
++	ktime_t now;
+@@ -1117,3 +1136,6 @@
+-	for (i = 0; i < rknpu_dev->config->num_irqs; i++) {
+-		struct rknpu_job *job = rknpu_dev->subcore_datas[i].job;
+-
++	/* A failed reset can leave the jobs attached indefinitely. */
++	now = ktime_get();
++	for (i = 0; i < rknpu_dev->config->num_irqs; i++) {
++		struct rknpu_job *job = rknpu_dev->subcore_datas[i].job;
++
++		rknpu_devfreq_stop(&rknpu_dev->subcore_datas[i], now);
+@@ -1354 +1376,5 @@ static inline irqreturn_t rknpu_irq_handler(int irq, void *data, int core_index)
+-	REG_WRITE(RKNPU_INT_CLEAR, RKNPU_CORE_REG_INT_CLEAR);
++	REG_WRITE(RKNPU_INT_CLEAR, RKNPU_CORE_REG_INT_CLEAR);
++	/* A matching IRQ ends this section even if recovery owns the job. */
++	if (subcore_data->devfreq_active &&
++	    rknpu_fuzz_status(status) == job->int_mask[core_index])
++		rknpu_devfreq_stop(subcore_data, ktime_get());

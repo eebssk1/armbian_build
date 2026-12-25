@@ -132,6 +132,13 @@ done
 All three devices must bind to `RKNPU` before inference. Supply a compatible userspace runtime and model separately.
 The deb includes the GPL driver license, pin and corresponding patched source. It includes no proprietary SDK, runtime, or model.
 
+### Check frequency scaling
+
+Revision `rknpu4` counts work in progress on the busiest core in each polling interval. The default governor remains `performance`.
+After reboot, verify the package version and select `simple_ondemand` on the NPU.
+Keep one core busy across several polls. Compare `target_freq`, `cur_freq` and `max_freq` under load and at idle.
+Serial work that rotates across cores may not trigger a boost. The one-second debug load uses a separate window.
+
 ## Upgrade or revert
 
 Build and install the matching trio for **each** kernel update. DKMS does not rebuild anything.
