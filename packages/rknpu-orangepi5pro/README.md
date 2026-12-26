@@ -1,27 +1,52 @@
 # Optional binary RKNN driver for Orange Pi 5 Pro
 
 Install the prebuilt arm64 deb without DKMS, headers, a compiler, or source downloads.
-Use Trixie, the Orange Pi 5 Pro edge BSP, rockchip64 edge 7.3 and the standard Rockchip boot script.
+Flash a fresh Orange Pi 5 Pro Trixie **current** image. Use the standard Rockchip boot script.
+Require `armbian-bsp-cli-orangepi5pro-current` and `7.3.x-current-rockchip64` from `linux-7.3.y`.
+Do not upgrade an edge installation in place. Do not mix branches or install `armbian-rknpu-dkms`.
 Rocket remains the default. Installing the deb does not select RKNN.
 
 ## Download from a CI release
 
 The **own build** workflow builds RKNN after the image. Both image modes publish Debian packages as individual release assets.
-Download `linux-image-edge-rockchip64`, `linux-dtb-edge-rockchip64` and `armbian-rknpu-orangepi5pro` debs with the same suffix after `arm64__`.
-Get all three from the same release. Skip the headers on the board. Only the private disk image requires a password.
+Use the packages from the **same build** as the flashed image. A release tag can retain older assets.
+Never install all attachments. On the board, identify the single `rknpu6` file to download:
+
+```sh
+set -eu
+image=linux-image-current-rockchip64
+dtb=linux-dtb-current-rockchip64
+version=$(dpkg-query -W -f='${Version}' "$image")
+origin=$(dpkg-query -W -f='${Armbian-Original-Hash}' "$image")
+k=$(dpkg-query -W -f='${Armbian-Kernel-Version-Family}' "$image")
+printf '%s\n' "$k" | grep -Eq '^7\.3\.[0-9]+-current-rockchip64$'
+test -n "$origin"
+test "$(dpkg-query -W -f='${Version}:${Armbian-Original-Hash}' "$dtb")" = "$version:$origin"
+driver="./armbian-rknpu-orangepi5pro_${version#*:}+rknpu6_arm64__${origin}.deb"
+printf '%s\n' "$k" "$driver"
+```
+
+Stop if any check fails.
+Skip the headers on the board. Only the private disk image requires a password.
 
 ## Build locally after the kernel
 
 Use an existing kernel build or request the kernel artifact only:
 
 ```sh
-./compile.sh kernel BOARD=orangepi5pro BRANCH=edge RELEASE=trixie KERNEL_CONFIGURE=no
+./compile.sh kernel BOARD=orangepi5pro BRANCH=current RELEASE=trixie KERNEL_CONFIGURE=no
 ```
 
 Keep your normal kernel configuration and toolchain. Do not enable the retired `rknpu-orangepi5pro` image extension.
-The standalone kernel command builds or retrieves Armbian debs. Run the following steps locally to add RKNN.
+The standalone kernel command builds or retrieves Armbian debs. Use final packages with `Armbian-Original-Hash`.
+For the full release check, run `bash .github/scripts/build-release-rknpu.sh output/debs` from the repository root.
+Start with one clean mybuild output. Provide the kernel's `PATH`, `KCFLAGS` and `PAHOLE` as in the workflow.
+The script fetches the pinned source. It requires exactly one top-level arm64 package of each type:
+`linux-image-current-rockchip64`, `linux-headers-current-rockchip64` and `linux-dtb-current-rockchip64`.
+All three must match the Debian version, kernel release and artifact identifier.
+Only the image normally declares the full release. The builder checks the headers version, build tree and both board DTBs.
 
-Fetch the pinned driver once, or reuse a Git repository containing that commit:
+For a local module build instead, fetch the pinned driver once or reuse a repository containing that commit:
 
 ```sh
 d=packages/rknpu-orangepi5pro
@@ -35,15 +60,15 @@ Use Bash. With one final kernel build in the normal output directory, run:
 
 ```bash
 set -e
-images=(output/debs/linux-image-edge-rockchip64_*_arm64__*.deb)
+images=(output/debs/linux-image-current-rockchip64_*_arm64__*.deb)
 [[ ${#images[@]} == 1 && -f ${images[0]} ]]
 image=${images[0]}
-headers=${image/linux-image-edge-rockchip64_/linux-headers-edge-rockchip64_}
+headers=${image/linux-image-current-rockchip64_/linux-headers-current-rockchip64_}
 bash "$d/build-deb.sh" "$image" "$headers" "$repo"
 ```
 
 For multiple builds or custom storage, set `image` and `headers` to two exact paths from one artifact instead.
-The last command is the entire post-build step. It works with cached final debs, without a kernel checkout.
+This local command works with cached final debs, without a kernel checkout. It tests only the image's DTB.
 Find the printed `armbian-rknpu-orangepi5pro_…_arm64__….deb` beside the image. An optional fourth argument selects another output directory.
 No matching inputs means no new deb. Do not use an old RKNN output after a failed build.
 
@@ -68,53 +93,30 @@ Do not use an unsigned build when the deployed system requires trusted signature
 
 ## Install and select the driver
 
-Use trusted, local debs. Keep the existing kernel, DTB and corresponding driver debs for rollback.
-If migrating from `armbian-rknpu-dkms`, first remove only `orangepi5pro-rknpu` from `user_overlays` and reboot to Rocket.
-Then remove the old DKMS package. The packages conflict. Do not install another vendor module named `rknpu`.
-
-On the board, put one matching image, DTB and RKNN deb in an otherwise empty directory.
-With the normal kernel dependencies and `kmod` installed, run as root:
+Use the exact trusted file selected above. Install `kmod` first. Run as root in the same shell:
 
 ```sh
-dpkg -i ./linux-image-edge-rockchip64_*.deb ./linux-dtb-edge-rockchip64_*.deb ./armbian-rknpu-orangepi5pro_*.deb
-k=$(dpkg-query -W -f='${Armbian-Kernel-Version-Family}' linux-image-edge-rockchip64)
+test "$(dpkg-deb -f "$driver" Package)" = armbian-rknpu-orangepi5pro
+test "$(dpkg-deb -f "$driver" Architecture)" = arm64
+test "$(dpkg-deb -f "$driver" Version)" = "$version+rknpu6"
+test "$(dpkg-deb -f "$driver" Depends)" = "$image (= $version), $dtb (= $version), kmod"
+dpkg -i "$driver"
 modinfo -k "$k" -F vermagic rknpu
 modinfo -k "$k" -F alias rknpu
 ```
 
-If that exact kernel and DTB are already installed, install only the RKNN deb.
-The driver package depends on the exact image **package and Debian version**, plus `kmod`.
-Configuration checks the installed image's release and original artifact identifier. It runs `depmod` for that release, not the running kernel.
-You can stage the next kernel on the supported board before rebooting. Do not install in a generic image chroot.
+The driver depends on the exact Debian versions of the current image and DTB packages, plus `kmod`.
+Configuration checks both arm64 packages against the build identifier. Only the image supplies the kernel release fields.
+The DTB package must be configured. The driver runs `depmod` for the packaged release, not the running kernel.
+The guard checks Trixie, the board marker, device tree, current BSP and file ownership. It never requests another BSP.
+Stop on conflicts. Do not force installation or use a generic image chroot.
 
-### Recover an interrupted BSP upgrade
+### Test installation off the board
 
-Revision `rknpu2` rejects an unpacked edge BSP. Revision `rknpu3` also accepts that state during a combined upgrade.
-The driver never requests a different BSP. It checks the board's device tree, BSP board marker, and OS codename.
-
-Keep the system running. Inspect the current system before changing any packages:
-
-```sh
-dpkg --audit
-dpkg-query -W -f='${binary:Package}\t${Status}\t${Version}\n' base-files armbian-bsp-cli-orangepi5pro-edge \
-    linux-image-edge-rockchip64 linux-dtb-edge-rockchip64 linux-u-boot-orangepi5pro-edge armbian-rknpu-orangepi5pro
-dpkg-query -W -f='${Depends}\n' armbian-bsp-cli-orangepi5pro-edge
-dpkg-query -W -f='${Armbian-Kernel-Version-Family}\n${Armbian-Original-Hash}\n' linux-image-edge-rockchip64
-grep '^VERSION_CODENAME=' /etc/os-release
-grep '^BOARD=' /etc/armbian-release
-tr '\000' '\n' < /proc/device-tree/compatible
-```
-
-1. Expect Trixie, `BOARD=orangepi5pro`, and a separate `xunlong,orangepi-5-pro` entry.
-2. Compare the BSP dependencies against its **original** release deb with `dpkg-deb -f ORIGINAL.deb Depends`.
-   A repacked BSP can hide an unmet dependency. Keep both copies. Use the original BSP with its matching dependencies.
-3. Simulate the repair with `apt-get -s --no-remove --fix-broken install`, including any required trusted local debs in the command.
-   For a same-version replacement, add `--reinstall` and check that apt selects the original local BSP.
-   Stop for missing dependencies, removals, unexpected replacements, or downgrades. Never force the transaction.
-4. Complete the reviewed transaction without RKNN. If all dependencies already match, configure pending packages with `dpkg --configure -a`.
-   Check `dpkg --audit` and verify the BSP, image, DTB and bootloader configured successfully. Do not reboot before verification.
-5. Install only the matching RKNN deb. Even `rknpu2` can install separately once the correct BSP reports `installed`.
-   Its board, OS, file ownership, exact image dependency, kernel release, and build identifier checks must all pass.
+Run `unshare -Ur bash packages/rknpu-orangepi5pro/test-install.sh "$driver"` with a trusted `rknpu6` deb.
+The test uses a private dpkg root, fixture dependencies, simulated board files and a `depmod` stub.
+It exercises an unpacked current BSP in the same transaction. Historical edge revisions are rejection cases only.
+This test does not load the module or verify hardware.
 
 ### Select RKNN explicitly
 
@@ -134,7 +136,7 @@ The deb includes the GPL driver license, pin and corresponding patched source. I
 
 ### Check frequency scaling
 
-Revision `rknpu5` keeps `performance` as the default. Only the NPU's `simple_ondemand` uses the new settings.
+Revision `rknpu6` keeps `performance` as the default. Only the NPU's `simple_ondemand` uses the settings below.
 Run as root after reboot. Verify the device and available governors first.
 
 ```sh
@@ -176,12 +178,12 @@ Set `hold_ms=0` to disable bursts and holds. To restore native thresholds, also 
 Reboot, select `simple_ondemand`, then run `echo deferrable > timer` for the old timer. Check `/sys/module/rknpu/parameters/`.
 For immediate rollback to the default governor, run `echo performance > governor`.
 
-## Upgrade or revert
+## Later current updates or return to Rocket
 
-Build and install the matching trio for **each** kernel update. DKMS does not rebuild anything.
+For each subsequent current 7.3 update, select one matching image, DTB and `rknpu6` deb. DKMS does not rebuild anything.
 If two artifacts share a Debian version, apt cannot distinguish them by version. Explicitly reinstall the exact local trio using `dpkg -i`.
 Never overwrite a kernel alone and assume the old driver remains compatible. A handmade rebuild can even reuse the same artifact identifier.
-To downgrade, reinstall the saved matching trio. The package manager replaces the previous RKNN package; it does not keep parallel module versions.
+The package manager replaces the previous RKNN package. It does not keep parallel module versions.
 For Rocket instead, remove only `orangepi5pro-rknpu` from `user_overlays`, reboot and check the three driver links.
 Then remove `armbian-rknpu-orangepi5pro` if desired. Removal refreshes only the old release's module index when its modules remain.
 After a cross-release upgrade, the package also refreshes retained kernel indices that still list its removed module.

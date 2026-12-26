@@ -11,15 +11,27 @@ input=$(realpath -e "$2")
 repo=$(realpath -e "$3")
 read -r url commit < "$dir/upstream"
 package=armbian-rknpu-orangepi5pro
-revision=rknpu5
+revision=rknpu6
+dtb_pkg=linux-dtb-current-rockchip64
 pkg=$(dpkg-deb -f "$image" Package)
 version=$(dpkg-deb -f "$image" Version)
 k=$(dpkg-deb -f "$image" Armbian-Kernel-Version-Family)
 origin=$(dpkg-deb -f "$image" Armbian-Original-Hash)
-[[ $pkg == linux-image-edge-rockchip64 && $(dpkg-deb -f "$image" Architecture) == arm64 ]] || die 'Expected the arm64 rockchip64 edge image package'
-[[ $k =~ ^7\.3\.[0-9]+-edge-rockchip64$ && $(dpkg-deb -f "$image" Armbian-Kernel-Version) == "${k%-edge-rockchip64}" ]] || die 'Unsupported or missing image kernel release'
+[[ $pkg == linux-image-current-rockchip64 && $(dpkg-deb -f "$image" Architecture) == arm64 ]] || die 'Expected the arm64 rockchip64 current image package'
+kernel=${k%-current-rockchip64}
+[[ $k =~ ^7\.3\.[0-9]+-current-rockchip64$ && $(dpkg-deb -f "$image" Armbian-Kernel-Version) == "$kernel" ]] || die 'Unsupported or missing image kernel release'
 dpkg --validate-version "$version"
-[[ -z $origin || $origin =~ ^[a-zA-Z0-9.+:~-]+$ ]] || die 'Invalid Armbian build identifier'
+[[ $origin =~ ^[a-zA-Z0-9.+:~-]+$ ]] || die 'Missing or invalid Armbian build identifier'
+if [[ ! -d $input ]]; then
+	[[ $(dpkg-deb -f "$input" Package) == linux-headers-current-rockchip64 &&
+		$(dpkg-deb -f "$input" Architecture) == arm64 && $(dpkg-deb -f "$input" Version) == "$version" &&
+		$(dpkg-deb -f "$input" Armbian-Original-Hash) == "$origin" ]] || die 'Need final image and headers debs from the same Armbian artifact'
+	hversion=$(dpkg-deb -f "$input" Armbian-Kernel-Version)
+	hrelease=$(dpkg-deb -f "$input" Armbian-Kernel-Version-Family)
+	provides=$(dpkg-deb -f "$input" Provides)
+	[[ ( -z $hversion || $hversion == "$kernel" ) && ( -z $hrelease || $hrelease == "$k" ) &&
+		( -z $provides || ", $provides, " == *", linux-headers (= $kernel), "* ) ]] || die 'Headers release mismatch'
+fi
 out=${4:-$(dirname "$image")}
 mkdir -p "$out"
 out=$(realpath "$out")
@@ -42,9 +54,6 @@ if [[ -d $input ]]; then
 	tree=$input
 	cmp "$tree/arch/arm64/boot/Image" "$work/image/boot/vmlinuz-$k" || die 'Kbuild Image differs from the packaged Image'
 else
-	[[ $(dpkg-deb -f "$input" Package) == linux-headers-edge-rockchip64 &&
-		$(dpkg-deb -f "$input" Architecture) == arm64 && $(dpkg-deb -f "$input" Version) == "$version" &&
-		-n $origin && $(dpkg-deb -f "$input" Armbian-Original-Hash) == "$origin" ]] || die 'Need final image and headers debs from the same Armbian artifact'
 	dpkg-deb -x "$input" "$work/headers"
 	tree=$work/headers/usr/src/linux-headers-$k
 fi
@@ -62,7 +71,7 @@ if grep -Fxq CONFIG_IKCONFIG=y "$conf"; then
 	cmp "$work/image.config" "$tree/.config" || die 'Kernel config differs from the image'
 fi
 unset MAKEFLAGS KBUILD_OUTPUT KBUILD_EXTMOD_OUTPUT KBUILD_EXTRA_SYMBOLS KBUILD_MODPOST_WARN
-args=(-C "$tree" ARCH=arm64 LOCALVERSION=-edge-rockchip64)
+args=(-C "$tree" ARCH=arm64 LOCALVERSION=-current-rockchip64)
 [[ -z ${PAHOLE:-} ]] || args+=("PAHOLE=$PAHOLE")
 if grep -Fxq CONFIG_CC_IS_CLANG=y "$conf"; then
 	cc=clang; args+=(LLVM=1 CC=clang)
@@ -80,6 +89,7 @@ if [[ ! -d $input ]]; then
 	make "${args[@]}" M=scripts/mod
 	tar -C "$tree" -xzf "$sidecar"
 	[[ $(<"$tree/include/config/kernel.release") == "$k" ]] || die 'Restored config release mismatch'
+	grep -Fxq "#define UTS_RELEASE \"$k\"" "$tree/include/generated/utsrelease.h" || die 'Restored UTS release mismatch'
 fi
 git -C "$repo" archive "$commit" LICENSE src | tar -x -C "$src"
 patch --batch --fuzz=0 --no-backup-if-mismatch -s -d "$src" -p1 < "$dir/exclusive-of.patch"
@@ -108,9 +118,8 @@ cat > "$root/DEBIAN/control" <<-EOF
 	Priority: optional
 	Maintainer: Armbian Developers <info@armbian.com>
 	Homepage: $url
-	Depends: $pkg (= $version), kmod
+	Depends: $pkg (= $version), $dtb_pkg (= $version), kmod
 	Conflicts: armbian-rknpu-dkms
-	Replaces: armbian-rknpu-dkms
 	Description: Prebuilt optional RKNN driver for Orange Pi 5 Pro
 	 Select RKNN explicitly with a boot overlay. Installation keeps the boot configuration unchanged.
 EOF
@@ -119,8 +128,16 @@ cat > "$root/DEBIAN/postinst" <<-EOF
 	#!/bin/sh
 	set -e
 	[ "\$1" = configure ] || exit 0
-	if [ "\$(dpkg-query -W -f='\${Armbian-Kernel-Version-Family}:\${Armbian-Original-Hash}' '$pkg')" != '$k:$origin' ]; then
-		echo 'Installed image differs from the RKNN build. Install the matching pair.' >&2
+	fields='\${Package} \${Architecture} \${Version} \${Armbian-Kernel-Version} \${Armbian-Kernel-Version-Family} \${Armbian-Original-Hash}'
+	if [ "\$(dpkg-query -W -f="\$fields" '$pkg')" != '$pkg arm64 $version $kernel $k $origin' ]; then
+		echo 'Installed image differs from the RKNN build. Install matching packages.' >&2
+		exit 1
+	fi
+	fields='\${Status}:\${Package} \${Architecture} \${Version} \${Armbian-Original-Hash}'
+	dtb=\$(dpkg-query -W -f="\$fields" '$dtb_pkg') || dtb=
+	if [ "\${dtb#*:}" != '$dtb_pkg arm64 $version $origin' ] ||
+		! printf '%s\n' "\${dtb%%:*}" | grep -Eq '^(install|hold) ok (installed|triggers-awaited|triggers-pending)$'; then
+		echo 'Installed DTB differs from the RKNN build. Install matching packages.' >&2
 		exit 1
 	fi
 	depmod -a '$k'
@@ -136,7 +153,8 @@ EOF
 for script in postinst postrm; do
 	cat >> "$root/DEBIAN/$script" <<-'EOF'
 		# dpkg removes obsolete files after old-postrm upgrade. Repair only stale RKNN indices.
-		for tree in /lib/modules/7.3.*-edge-rockchip64; do
+		for tree in /lib/modules/7.3.*-current-rockchip64; do
+			printf '%s\n' "${tree##*/}" | grep -Eq '^7\.3\.[0-9]+-current-rockchip64$' || continue
 			[ -f "$tree/modules.builtin" ] && [ -f "$tree/modules.dep" ] || continue
 			for module in "$tree"/updates/rknpu/rknpu.ko*; do
 				[ ! -e "$module" ] || continue 2
@@ -147,7 +165,7 @@ for script in postinst postrm; do
 	EOF
 done
 chmod 0755 "$root/DEBIAN/preinst" "$root/DEBIAN/postinst" "$root/DEBIAN/postrm"
-deb=${package}_${version#*:}+${revision}_arm64__${origin:-$k}.deb
+deb=${package}_${version#*:}+${revision}_arm64__${origin}.deb
 dpkg-deb --root-owner-group --build "$root" "$work/$deb"
 bash "$dir/check-overlay.sh" "$work/$deb" "$work/image/$dtb"
 mv -f -- "$work/$deb" "$out/$deb"

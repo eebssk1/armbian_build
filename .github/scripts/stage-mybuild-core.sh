@@ -5,7 +5,7 @@ shopt -s nullglob
 die() { echo "mybuild release: $*" >&2; exit 1; }
 debs=${1:?Expected mybuild deb directory}
 revision=${2:?Expected release revision}
-bsp=armbian-bsp-cli-orangepi5pro-edge
+bsp=armbian-bsp-cli-orangepi5pro-current
 dir=$debs/extra/trixie-utils
 mapfile -t inputs < "$debs/.mybuild-release-inputs"
 (( ${#inputs[@]} == 3 )) || die 'Missing build artifact paths or vendor'
@@ -45,14 +45,25 @@ origin=$(dpkg-deb --fsys-tarfile "$core" | tar -xOf - ./etc/dpkg/origins/armbian
 grep -Fxq "Vendor: $vendor" <<< "$origin" || die 'Wrong base-files origin vendor'
 grep -Fxq 'Parent: Debian' <<< "$origin" || die 'Wrong base-files origin parent'
 
+# The optional transitional BSP shares the main BSP's revision, architecture and original hash.
+transitional=$debs/${inputs[0]/-current_/_}
 # Refuse ambiguous inputs, including renamed debs that the Release glob would publish.
 for file in "$debs"/*.deb "$dir"/*.deb; do
 	[[ $file != "$bsp_file" && $file != "$core" ]] || continue
+	if [[ $file == "$transitional" ]]; then
+		check_identity "$file" "${bsp%-current}" "$revision"
+		[[ $(dpkg-deb -f "$file" Depends) == "$bsp (= $revision)" ]] || die "Wrong transitional BSP dependency: $file"
+		continue
+	fi
 	[[ $file != "$debs"/base-files_*.deb ]] || die "Unexpected top-level base-files: $file"
 	pkg=$(dpkg-deb -f "$file" Package)
-	case $pkg in
-		base-files | "$bsp") die "Unexpected second package: $file" ;;
-	esac
+	name=${file##*/}
+	for id in "${name%%_*}" "$pkg"; do
+		case $id in
+			base-files | armbian-bsp-cli-*) die "Unexpected second package: $file" ;;
+			linux-*-edge-rockchip64 | linux-u-boot-orangepi5pro-edge) die "Unexpected edge package: $file" ;;
+		esac
+	done
 done
 [[ ! -e $debs/${core##*/} ]] || die 'Core package already staged'
 cp -- "$core" "$debs/"

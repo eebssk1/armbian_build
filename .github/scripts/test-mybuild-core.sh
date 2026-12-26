@@ -29,6 +29,67 @@ sed -i '2s/__/_old__/' "$work/.mybuild-release-inputs"
 reject 'Not the artifacts selected for this image'
 cp -- "$input/.mybuild-release-inputs" "$work/"
 
+# Change only the BSP control data. No board payload or maintainer scripts needed.
+bsp=$work/${paths[0]}
+mkdir -p "$work/bsp/DEBIAN"
+dpkg-deb -f "$bsp" > "$work/bsp-control"
+rewrite_bsp() {
+	sed "$1" "$work/bsp-control" > "$work/bsp/DEBIAN/control"
+	dpkg-deb -b --root-owner-group "$work/bsp" "$2" > /dev/null
+}
+rewrite_bsp 's/^Package:.*/Package: armbian-bsp-cli-orangepi5pro-edge/' "$work/renamed.deb"
+reject 'Unexpected second package'
+mv -- "$work/renamed.deb" "$bsp"
+reject 'Wrong artifact'
+rewrite_bsp 's/^Depends:.*/Depends: base-files (>= 1)/' "$bsp"
+reject 'Unexpected BSP base-files dependency'
+cp -- "$input/${paths[0]}" "$bsp"
+rewrite_bsp 's/^Package:.*/Package: linux-image-edge-rockchip64/' "$work/renamed.deb"
+reject 'Unexpected edge package'
+rm -- "$work/renamed.deb"
+
+pkg=armbian-bsp-cli-orangepi5pro
+origin=$(dpkg-deb -f "$bsp" Armbian-Original-Hash)
+transitional=$work/${pkg}_${revision}_arm64__${origin}.deb
+if [[ -f $input/${transitional##*/} ]]; then
+	cp -- "$input/${transitional##*/}" "$transitional"
+else
+	{
+		echo "Package: $pkg"
+		dpkg-deb -f "$bsp" Version Architecture Maintainer Armbian-Original-Hash
+		echo 'Section: oldlibs'
+		echo 'Description: Transitional BSP fixture'
+		echo "Depends: $pkg-current (= $revision)"
+	} > "$work/bsp-control"
+	rewrite_bsp '' "$transitional"
+fi
+stage
+cmp -- "$core" "$work/${core##*/}"
+rm -- "$work/${core##*/}"
+dpkg-deb -f "$transitional" > "$work/bsp-control"
+cp -- "$transitional" "${core%/*}/"
+reject 'Unexpected second package'
+rm -- "${core%/*}/${transitional##*/}"
+mv -- "$transitional" "$work/renamed.deb"
+reject 'Unexpected second package'
+rm -- "$work/renamed.deb"
+other=$work/${pkg}_${revision}_arm64__other.deb
+rewrite_bsp 's/^Armbian-Original-Hash:.*/Armbian-Original-Hash: other/' "$other"
+reject 'Unexpected second package'
+rm -- "$other"
+rewrite_bsp '/^Armbian-Original-Hash:/d' "$transitional"
+reject 'Missing artifact identifier'
+for edit in 's/^Architecture:.*/Architecture: all/' 's/^Version:.*/Version: 1/' \
+	's/^Package:.*/Package: armbian-bsp-cli-orangepi5pro-edge/' 's/^Armbian-Original-Hash:.*/Armbian-Original-Hash: other/'; do
+	rewrite_bsp "$edit" "$transitional"
+	reject 'Wrong artifact'
+done
+for dep in "$pkg-edge (= $revision)" "$pkg-current (>= $revision)" "$pkg-current (= 1)"; do
+	rewrite_bsp "s/^Depends:.*/Depends: $dep/" "$transitional"
+	reject 'Wrong transitional BSP dependency'
+done
+rm -- "$transitional"
+
 dpkg-deb -R "$core" "$work/pkg"
 control=$work/pkg/DEBIAN/control
 cp -- "$control" "$work/control"

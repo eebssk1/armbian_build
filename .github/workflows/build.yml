@@ -99,7 +99,7 @@ jobs:
           # Keep the release directory writable by the runner after the privileged image build.
           mkdir -p output/debs
           rm -f output/debs/.mybuild-release-inputs
-          ./compile.sh mybuild "${kernel_args[@]}" MYBUILD_RELEASE_DEBS=yes PREFER_DOCKER=no USE_CCACHE=yes BOARD=orangepi5pro BRANCH=edge BUILD_DESKTOP=no BUILD_MINIMAL=yes EXPERT=yes RELEASE=trixie NETWORKING_STACK=network-manager COMPRESS_OUTPUTIMAGE=sha,img ATF_COMPILE=yes ARTIFACT_IGNORE_CACHE="yes" DOWNLOAD_MIRROR="china" NAMESERVER="223.5.5.5" CLEAN_LEVEL="make,images,alldebs,oldcache" KERNEL_CONFIGURE=no
+          ./compile.sh mybuild "${kernel_args[@]}" MYBUILD_RELEASE_DEBS=yes PREFER_DOCKER=no USE_CCACHE=yes BOARD=orangepi5pro BRANCH=current BUILD_DESKTOP=no BUILD_MINIMAL=yes EXPERT=yes RELEASE=trixie NETWORKING_STACK=network-manager COMPRESS_OUTPUTIMAGE=sha,img ATF_COMPILE=yes ARTIFACT_IGNORE_CACHE="yes" DOWNLOAD_MIRROR="china" NAMESERVER="223.5.5.5" CLEAN_LEVEL="make,images,alldebs,oldcache" KERNEL_CONFIGURE=no
           bash .github/scripts/stage-mybuild-core.sh output/debs "$(cat VERSION)"
           PATH="${llvm_bin:+$llvm_bin:}$PATH" KCFLAGS="$kernel_flags" PAHOLE="$pahole" bash .github/scripts/build-release-rknpu.sh output/debs
       - name: Encrypt images
@@ -156,6 +156,7 @@ jobs:
           allowUpdates: true
           artifacts: "output/debs/*.deb,output/images/*.img.${{ steps.first_boot.outputs.image_format }},output/images/*.img.${{ steps.first_boot.outputs.image_format }}.sha256"
           artifactErrorsFailBuild: true
+          body: Orange Pi 5 Pro 仅支持新刷 current 镜像。不要从 edge 原地升级，也不要混用同一标签下的旧附件。
           makeLatest: true
           omitBodyDuringUpdate: true
           tag: ${{ env.VER }}

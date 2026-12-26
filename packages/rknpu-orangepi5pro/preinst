@@ -12,26 +12,43 @@ tr '\000' '\n' < /proc/device-tree/compatible | grep -Fxq xunlong,orangepi-5-pro
 	die 'Device tree does not identify an Orange Pi 5 Pro.'
 grep -Fxq BOARD=orangepi5pro /etc/armbian-release || die 'Expected BOARD=orangepi5pro in /etc/armbian-release.'
 
-# Check the existing edge BSP without asking apt to install it. It can be mid-upgrade.
-bsp=armbian-bsp-cli-orangepi5pro-edge
-status=$(dpkg-query -W -f='${Status}' "$bsp" 2>/dev/null) || status='not present'
-printf '%s\n' "$status" | grep -Eq '^(install|hold) ok (installed|unpacked|triggers-awaited|triggers-pending)$' ||
+# The current BSP may still be unpacked in this transaction.
+bsp=armbian-bsp-cli-orangepi5pro-current
+status=$(dpkg-query -W -f='${Architecture}:${Status}' "$bsp" 2>/dev/null) || status='not present'
+printf '%s\n' "$status" | grep -Eq '^arm64:(install|hold) ok (installed|unpacked|triggers-awaited|triggers-pending)$' ||
 	die "Expected a healthy unpacked or installed $bsp; dpkg reports: $status."
+
+case ${2:-} in
+	''|*+rknpu6) ;;
+	*) die 'Do not upgrade an older RKNN revision. Flash a fresh current image.' ;;
+esac
+for old in armbian-bsp-cli-orangepi5pro-edge linux-u-boot-orangepi5pro-edge \
+	linux-image-edge-rockchip64 linux-headers-edge-rockchip64 linux-dtb-edge-rockchip64 armbian-rknpu-dkms; do
+	if status=$(dpkg-query -W -f='${Status}' "$old" 2>/dev/null); then
+		[ "$status" = 'unknown ok not-installed' ] || die "Unexpected legacy package: $old ($status)."
+	else
+		[ "$?" = 1 ] || die "Cannot check $old."
+	fi
+done
+for path in /var/lib/dkms/rknpu /usr/src/rknpu-*; do
+	if [ -e "$path" ] || [ -L "$path" ]; then die "Unexpected DKMS files: $path"; fi
+done
+
+check_owner() {
+	[ -f "$1" ] && [ ! -L "$1" ] &&
+		[ "$(dpkg-query -S "$1" 2>/dev/null)" = "armbian-rknpu-orangepi5pro: $1" ] ||
+		die "Refusing to overwrite unmanaged file: $1"
+}
 
 overlay=/boot/overlay-user/orangepi5pro-rknpu.dtbo
 if [ -e "$overlay" ] || [ -L "$overlay" ]; then
-	case "$(dpkg-query -S "$overlay" 2>/dev/null)" in
-		"armbian-rknpu-orangepi5pro: $overlay"|"armbian-rknpu-dkms: $overlay") ;;
-		*) echo "Refusing to overwrite unmanaged overlay: $overlay" >&2; exit 1 ;;
-	esac
+	check_owner "$overlay"
 fi
 
 modules='/lib/modules/@KERNEL_RELEASE@'
 if [ -d "$modules" ]; then
-	find "$modules" \( -name rknpu.ko -o -name 'rknpu.ko.*' \) -print | while IFS= read -r module; do
-		case "$(dpkg-query -S "$module" 2>/dev/null)" in
-			"armbian-rknpu-orangepi5pro: $module") ;;
-			*) echo "Remove the competing module before installation: $module" >&2; exit 1 ;;
-		esac
+	files=$(find "$modules" \( -name rknpu.ko -o -name 'rknpu.ko.*' \) -print)
+	printf '%s\n' "$files" | while IFS= read -r module; do
+		[ -z "$module" ] || check_owner "$module"
 	done
 fi
