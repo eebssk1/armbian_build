@@ -11,7 +11,7 @@ input=$(realpath -e "$2")
 repo=$(realpath -e "$3")
 read -r url commit < "$dir/upstream"
 package=armbian-rknpu-orangepi5pro
-revision=rknpu4
+revision=rknpu5
 pkg=$(dpkg-deb -f "$image" Package)
 version=$(dpkg-deb -f "$image" Version)
 k=$(dpkg-deb -f "$image" Armbian-Kernel-Version-Family)
@@ -84,6 +84,7 @@ fi
 git -C "$repo" archive "$commit" LICENSE src | tar -x -C "$src"
 patch --batch --fuzz=0 --no-backup-if-mismatch -s -d "$src" -p1 < "$dir/exclusive-of.patch"
 patch --batch --fuzz=0 --no-backup-if-mismatch -s -d "$src" -p1 < "$dir/devfreq-busy.patch"
+patch --batch --fuzz=0 --no-backup-if-mismatch -s -d "$src" -p1 < "$dir/devfreq-ondemand.patch"
 git -C "$repo" show "$commit:Makefile" | sed '/^SRC :=/,$d' > "$src/Kbuild"
 SOURCE_DATE_EPOCH=$(git -C "$repo" show -s --format=%ct "$commit"); export SOURCE_DATE_EPOCH
 tar -C "$src" --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 -czf "$doc/driver-source.tar.gz" LICENSE Kbuild src

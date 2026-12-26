@@ -134,10 +134,47 @@ The deb includes the GPL driver license, pin and corresponding patched source. I
 
 ### Check frequency scaling
 
-Revision `rknpu4` counts work in progress on the busiest core in each polling interval. The default governor remains `performance`.
-After reboot, verify the package version and select `simple_ondemand` on the NPU.
-Keep one core busy across several polls. Compare `target_freq`, `cur_freq` and `max_freq` under load and at idle.
-Serial work that rotates across cores may not trigger a boost. The one-second debug load uses a separate window.
+Revision `rknpu5` keeps `performance` as the default. Only the NPU's `simple_ondemand` uses the new settings.
+Run as root after reboot. Verify the device and available governors first.
+
+```sh
+dpkg-query -W armbian-rknpu-orangepi5pro
+cd /sys/class/devfreq/fdab0000.npu || exit 1
+cat governor available_governors available_frequencies
+echo simple_ondemand > governor
+cat timer polling_interval min_freq max_freq
+watch -n 0.1 'cat target_freq cur_freq max_freq'
+```
+
+Run a sustained single-core workload, short repeated jobs, then idle. Check the clock, temperature and board power.
+The busiest core includes work in progress. Debug load uses a separate one-second window.
+Above 50% load, request the highest allowed OPP. Above 40% through 50%, keep the current rate.
+At lower loads, use the kernel formula. A separate burst can override either decision.
+
+Each core starts a fixed 200 ms window at its first execution. Continuous execution counts on both sides of a boundary.
+10 ms of execution on one core triggers once per window. Two 5 ms jobs on different cores do not combine.
+Either trigger starts or renews a 500 ms hold at the next successful decision while powered.
+Retry failed decisions until the trigger is 500 ms old. A hold alone does not renew itself.
+Select the governor before submitting work. Jobs already queued during a switch can miss the first sample.
+During a hold, test `max_freq` limits of `600000000` and `500000000` Hz if other limits permit.
+Expect 600 and 400 MHz respectively. The driver rejects a range without an available OPP.
+Restore the original cap. Do not change thermal limits.
+
+After expiry, the next decision uses normal control, not necessarily 200 MHz. Power-down and reset cancel the hold.
+`delayed` polling requests 100 ms (28 ticks at 275 Hz), not a deadline. Wakeups and holds can increase power.
+Writing `0` to `polling_interval` stops polling, not the clock. Write `100` to restart it.
+Select `powersave` instead if the clock must drop immediately.
+
+Set read-only module parameters before boot in `/etc/modprobe.d/rknpu.conf`. Invalid combinations prevent module loading.
+
+```text
+options rknpu upthreshold=50 downdifferential=10 window_ms=200 busy_ms=10 hold_ms=500
+```
+
+Use integers: `1 <= downdifferential < upthreshold <= 100`, `1 <= busy_ms <= window_ms <= 60000`, `0 <= hold_ms <= 60000`.
+Set `hold_ms=0` to disable bursts and holds. To restore native thresholds, also set `upthreshold=90 downdifferential=5`.
+Reboot, select `simple_ondemand`, then run `echo deferrable > timer` for the old timer. Check `/sys/module/rknpu/parameters/`.
+For immediate rollback to the default governor, run `echo performance > governor`.
 
 ## Upgrade or revert
 

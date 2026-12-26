@@ -1,0 +1,560 @@
+--- a/src/include/rknpu_devfreq.h
++++ b/src/include/rknpu_devfreq.h
+@@ -14 +14,2 @@ struct rknpu_device;
+-struct rknpu_device;
++struct rknpu_device;
++struct rknpu_subcore_data;
+@@ -19 +20,6 @@ struct regulator;
+-extern int rknpu_target_freq_mhz;
++extern int rknpu_target_freq_mhz;
++
++int rknpu_devfreq_validate(void);
++void rknpu_devfreq_sync_policy(struct rknpu_device *rknpu_dev);
++void rknpu_burst_account(struct rknpu_subcore_data *core, ktime_t now);
++void rknpu_burst_reset(struct rknpu_device *rknpu_dev, ktime_t now);
+--- a/src/include/rknpu_drv.h
++++ b/src/include/rknpu_drv.h
+@@ -12 +12,2 @@
+-#include <linux/completion.h>
++#include <linux/completion.h>
++#include <linux/devfreq.h>
+@@ -133 +134,8 @@ struct rknpu_timer {
+-struct rknpu_subcore_data {
++struct rknpu_burst {
++	ktime_t cursor;
++	ktime_t end;
++	ktime_t busy;
++	ktime_t hit;
++};
++
++struct rknpu_subcore_data {
+@@ -142 +150,2 @@ struct rknpu_subcore_data {
+-	bool devfreq_active;
++	bool devfreq_active;
++	struct rknpu_burst burst;
+@@ -270 +279,7 @@ struct rknpu_device {
+-	unsigned long ondemand_freq;
++	unsigned long ondemand_freq;
++	struct devfreq_simple_ondemand_data ondemand;
++	bool ondemand_sample;	/* devfreq lock: consumed by the next target */
++	unsigned long poll_epoch;	/* timer inode; change under both locks */
++	bool reset_sample;	/* irq_lock: do not hold a pre-reset load */
++	ktime_t pending_hit;	/* irq_lock: latest trigger awaiting success */
++	ktime_t hold_until;	/* irq_lock */
+--- a/src/rknpu_debugger.c
++++ b/src/rknpu_debugger.c
+@@ -517 +517,3 @@ static int rknpu_debugfs_open
+-	struct rknpu_debugger_node *node = inode->i_private;
++	struct rknpu_debugger_node *node = inode->i_private;
++	struct rknpu_device *rknpu_dev =
++		container_of(node->debugger, struct rknpu_device, debugger);
+@@ -519 +521,3 @@ static int rknpu_debugfs_open
+-	return single_open(file, node->info_ent->show, node);
++	if (!smp_load_acquire(&rknpu_dev->facade_ready))
++		return -EAGAIN;
++	return single_open(file, node->info_ent->show, node);
+@@ -539 +543,5 @@ static int rknpu_debugfs_remove_files
+-	/* Delete debugfs entry list */
++	/* Drain open and file callbacks before freeing their private nodes. */
++	debugfs_remove_recursive(debugger->debugfs_dir);
++	debugger->debugfs_dir = NULL;
++
++	/* Delete debugfs entry list */
+@@ -548,4 +555,0 @@ static int rknpu_debugfs_remove_files
+-
+-	/* Delete all debugfs node in this directory */
+-	debugfs_remove_recursive(debugger->debugfs_dir);
+-	debugger->debugfs_dir = NULL;
+--- a/src/rknpu_devfreq.c
++++ b/src/rknpu_devfreq.c
+@@ -11 +11,2 @@
+-#include <linux/devfreq.h>
++#include <linux/devfreq.h>
++#include <linux/devfreq-governor.h>
+@@ -12 +13,2 @@
+-#include <linux/device.h>
++#include <linux/device.h>
++#include <linux/math64.h>
+@@ -15 +17,2 @@
+-#include <linux/pm_opp.h>
++#include <linux/pm_opp.h>
++#include <linux/pm_qos.h>
+@@ -18 +21,3 @@
+-#include <linux/string.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++#include <linux/units.h>
+@@ -38 +43,28 @@ int rknpu_target_freq_mhz = 800;
+-static DEFINE_MUTEX(rknpu_opp_lock);
++static unsigned int upthreshold = 50;
++module_param(upthreshold, uint, 0444);
++MODULE_PARM_DESC(upthreshold, "simple_ondemand: boost above this load (%)");
++static unsigned int downdifferential = 10;
++module_param(downdifferential, uint, 0444);
++MODULE_PARM_DESC(downdifferential, "simple_ondemand: hysteresis (percentage points)");
++static unsigned int window_ms = 200;
++module_param(window_ms, uint, 0444);
++MODULE_PARM_DESC(window_ms, "simple_ondemand: per-core window (ms)");
++static unsigned int busy_ms = 10;
++module_param(busy_ms, uint, 0444);
++MODULE_PARM_DESC(busy_ms, "simple_ondemand: per-core execution threshold (ms)");
++static unsigned int hold_ms = 500;
++module_param(hold_ms, uint, 0444);
++MODULE_PARM_DESC(hold_ms, "simple_ondemand: hold time (ms), 0 disables burst and hold");
++
++int rknpu_devfreq_validate(void)
++{
++	if (!downdifferential || downdifferential >= upthreshold ||
++	    upthreshold > 100 || !busy_ms || busy_ms > window_ms ||
++	    window_ms > 60000 || hold_ms > 60000) {
++		LOG_ERROR("invalid simple_ondemand parameters\n");
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static DEFINE_MUTEX(rknpu_opp_lock);
+@@ -187 +219,198 @@ int rknpu_opp_set_freq
+-static int rknpu_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
++/* irq_lock serializes samples, execution stops and reset. */
++void rknpu_burst_reset(struct rknpu_device *npu, ktime_t now)
++{
++	int i;
++
++	lockdep_assert_held(&npu->irq_lock);
++	npu->pending_hit = 0;
++	npu->hold_until = 0;
++	npu->reset_sample = false;
++	for (i = 0; i < npu->config->num_irqs; i++)
++		npu->subcore_datas[i].burst = (struct rknpu_burst){
++			.cursor = npu->poll_epoch ? now : KTIME_MAX,
++		};
++}
++
++/* Split the running segment at the old edge. Skip whole windows in O(1). */
++void rknpu_burst_account(struct rknpu_subcore_data *core, ktime_t now)
++{
++	struct rknpu_burst *b = &core->burst;
++	ktime_t start = max(core->devfreq_start, b->cursor);
++	ktime_t span = ms_to_ktime(window_ms);
++	ktime_t need = ms_to_ktime(busy_ms);
++	ktime_t part;
++
++	if (!hold_ms || start >= now)
++		return;
++	b->cursor = now;
++	if (start < b->end) {
++		part = min(now, b->end) - start;
++		if (b->busy < need && b->busy + part >= need)
++			b->hit = start + (need - b->busy);
++		b->busy += part;
++		start += part;
++		if (start == now)
++			return;
++	}
++
++	if (now - start > span) {
++		start += div64_u64(now - start - 1, span) * span;
++		b->hit = start - span + need;
++	}
++	b->end = ktime_add_safe(start, span);
++	b->busy = now - start;
++	if (b->busy >= need)
++		b->hit = start + need;
++}
++
++/*
++ * 7.3 recreates the governor attributes on every governor change.
++ * A round trip through userspace need not call target at all. Track the
++ * timer inode, not a pointer into a potentially unloaded governor module.
++ */
++static unsigned long rknpu_poll_epoch(struct devfreq *df)
++{
++	struct kernfs_node *kn;
++	unsigned long epoch;
++
++	if (!df->dev.kobj.sd)
++		return 0;
++	kn = sysfs_get_dirent(df->dev.kobj.sd, "timer");
++	if (!kn)
++		return 0;
++	epoch = kernfs_ino(kn);
++	sysfs_put(kn);
++	return epoch;
++}
++
++static void rknpu_sync_epoch(struct rknpu_device *npu, unsigned long epoch)
++{
++	unsigned long flags;
++	ktime_t now;
++	int i;
++
++	if (epoch == npu->poll_epoch)
++		return;
++	spin_lock_irqsave(&npu->irq_lock, flags);
++	WRITE_ONCE(npu->poll_epoch, epoch);
++	now = ktime_get();
++	rknpu_burst_reset(npu, now);
++	for (i = 0; i < npu->config->num_irqs; i++) {
++		struct rknpu_subcore_data *core = &npu->subcore_datas[i];
++		ktime_t busy = rknpu_devfreq_busy_time(core, now);
++
++		if (busy != npu->devfreq_last_busy[i]) {
++			npu->devfreq_last_busy[i] = busy;
++			npu->devfreq_last_time = now;
++		}
++	}
++	spin_unlock_irqrestore(&npu->irq_lock, flags);
++}
++
++static unsigned long rknpu_active_epoch(struct devfreq *df)
++{
++	if (READ_ONCE(df->stop_polling) || !READ_ONCE(df->profile->polling_ms) ||
++	    atomic_read(&df->suspend_count))
++		return 0;
++	return rknpu_poll_epoch(df);
++}
++
++/* Catch the first job after selection, before the first monitor tick. */
++void rknpu_devfreq_sync_policy(struct rknpu_device *npu)
++{
++	struct devfreq *df = npu->devfreq;
++
++	/* 7.3 initializes monitor work only on first polling START. */
++	if (!df || !READ_ONCE(df->work.work.func))
++		return;
++	/* DRM unplug drains submissions before the devfreq device goes away. */
++	if (rknpu_active_epoch(df) == READ_ONCE(npu->poll_epoch))
++		return;
++	mutex_lock(&df->lock);
++	rknpu_sync_epoch(npu, rknpu_active_epoch(df));
++	mutex_unlock(&df->lock);
++}
++
++static bool rknpu_boost(struct rknpu_device *npu, bool *renew)
++{
++	struct devfreq *df = npu->devfreq;
++	struct devfreq_dev_status *s = &df->last_status;
++	ktime_t hold = ms_to_ktime(hold_ms);
++	unsigned long flags;
++	ktime_t now;
++	bool boost;
++	int i;
++
++	if (!hold || !npu->poll_epoch || !npu->cores[0].power_held ||
++	    READ_ONCE(npu->shutting_down))
++		return false;
++
++	spin_lock_irqsave(&npu->irq_lock, flags);
++	now = ktime_get();
++	/* Keep one retry timestamp. IRQs continue to record separate hits. */
++	if (!npu->reset_sample && s->busy_time * 100 > s->total_time * upthreshold)
++		npu->pending_hit = now;
++	npu->reset_sample = false;
++	for (i = 0; i < npu->config->num_irqs; i++) {
++		struct rknpu_burst *b = &npu->subcore_datas[i].burst;
++
++		npu->pending_hit = max(npu->pending_hit, b->hit);
++		b->hit = 0;
++	}
++	if (now - npu->pending_hit >= hold)
++		npu->pending_hit = 0;
++	*renew = npu->pending_hit != 0;
++	boost = *renew || now < npu->hold_until;
++	spin_unlock_irqrestore(&npu->irq_lock, flags);
++	return boost;
++}
++
++/* df->lock excludes other decisions. Only an accepted reset cancels a hit. */
++static void rknpu_commit_boost(struct rknpu_device *npu, struct devfreq *df)
++{
++	ktime_t now, hold = ms_to_ktime(hold_ms);
++	unsigned long flags;
++
++	spin_lock_irqsave(&npu->irq_lock, flags);
++	now = ktime_get();
++	if (npu->pending_hit && now - npu->pending_hit < hold &&
++	    !atomic_read(&df->suspend_count) && !READ_ONCE(npu->shutting_down))
++		npu->hold_until = ktime_add_safe(now, hold);
++	npu->pending_hit = 0;
++	spin_unlock_irqrestore(&npu->irq_lock, flags);
++}
++
++/* Keep the normal upward rounding unless it would cross a live cap. */
++static int rknpu_ondemand_opp(struct devfreq *df, unsigned long *freq)
++{
++	struct device *dev = df->dev.parent;
++	unsigned long low, high, hz;
++	struct dev_pm_opp *opp;
++	s32 cap;
++
++	devfreq_get_freq_range(df, &low, &high);
++	/* The core clamps even an impossible QoS maximum up to the first OPP. */
++	cap = dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY);
++	if (cap >= 0)
++		high = min(high, (unsigned long)cap * HZ_PER_KHZ);
++	high = min(high, RKNPU_FREQ_MAX);
++	if (low > high)
++		return -ERANGE;
++	hz = clamp(*freq, low, high);
++	opp = dev_pm_opp_find_freq_ceil(dev, &hz);
++	if (IS_ERR(opp) || hz > high) {
++		if (!IS_ERR(opp))
++			dev_pm_opp_put(opp);
++		hz = high;
++		opp = dev_pm_opp_find_freq_floor(dev, &hz);
++		if (IS_ERR(opp))
++			return PTR_ERR(opp);
++	}
++	dev_pm_opp_put(opp);
++	if (hz < low || hz < RKNPU_FREQ_MIN)
++		return -ERANGE;
++	*freq = hz;
++	return 0;
++}
++
++static int rknpu_devfreq_target(struct device *dev, unsigned long *freq, u32 flags)
+@@ -190 +419,3 @@ static int rknpu_devfreq_target
+-	unsigned long target_freq;
++	unsigned long target_freq, resume_freq;
++	struct devfreq *df;
++	bool renew = false;
+@@ -196,3 +427,5 @@ static int rknpu_devfreq_target
+-	/* Robustly round to supported OPP bracket (200, 400, 600, 800 MHz) */
+-	target_freq = rknpu_round_opp_freq(*freq);
+-	*freq = target_freq;
++	df = rknpu_dev->devfreq;
++	if (!df && READ_ONCE(rknpu_dev->shutting_down))
++		return -ENODEV;
++	if (df && rknpu_dev->ondemand_sample) {
++		bool boost;
+@@ -200,2 +433,21 @@ static int rknpu_devfreq_target
+-	if (target_freq == rknpu_dev->current_freq)
+-		return 0;
++		rknpu_dev->ondemand_sample = false;
++		boost = rknpu_boost(rknpu_dev, &renew);
++		target_freq = boost ? RKNPU_FREQ_MAX : *freq;
++		ret = rknpu_ondemand_opp(df, &target_freq);
++		if (ret)
++			return ret;
++		/* A governor switch can start the monitor while powered off. */
++		if (atomic_read(&df->suspend_count)) {
++			*freq = target_freq;
++			return 0;
++		}
++		/* A hold is not a request to restore the boosted clock on resume. */
++		resume_freq = boost ? RKNPU_FREQ_MIN : target_freq;
++	} else {
++		/* Initial performance target runs before devfreq_add_device returns. */
++		if (df)
++			rknpu_sync_epoch(rknpu_dev, 0);
++		target_freq = rknpu_round_opp_freq(*freq);
++		resume_freq = target_freq;
++	}
++	*freq = target_freq;
+@@ -207,10 +459,10 @@ static int rknpu_devfreq_target
+-	if (!rknpu_dev->cores[0].power_held) {
+-		rknpu_dev->ondemand_freq = target_freq;
+-		return 0;
+-	}
+-
+-	ret = rknpu_opp_set_freq(rknpu_dev, target_freq);
+-	if (!ret) {
+-		rknpu_dev->ondemand_freq = target_freq;
+-		if (rknpu_dev->devfreq)
+-			rknpu_dev->devfreq->last_status.current_frequency = target_freq;
++	if (rknpu_dev->cores[0].power_held) {
++		if (target_freq != rknpu_dev->current_freq) {
++			ret = rknpu_opp_set_freq(rknpu_dev, target_freq);
++			if (ret)
++				return ret;
++			if (df)
++				df->last_status.current_frequency = target_freq;
++		}
++		if (renew)
++			rknpu_commit_boost(rknpu_dev, df);
+@@ -218 +470,2 @@ static int rknpu_devfreq_target
+-	return ret;
++	rknpu_dev->ondemand_freq = resume_freq;
++	return 0;
+@@ -231 +484,3 @@ static void rknpu_devfreq_sample
+-	now = ktime_get();
++	now = ktime_get();
++	if (!stat)
++		rknpu_burst_reset(rknpu_dev, now);
+@@ -235,2 +490,2 @@ static void rknpu_devfreq_sample
+-		ktime_t snapshot = rknpu_devfreq_busy_time(
+-			&rknpu_dev->subcore_datas[i], now);
++		struct rknpu_subcore_data *core = &rknpu_dev->subcore_datas[i];
++		ktime_t snapshot = rknpu_devfreq_busy_time(core, now);
+@@ -238 +493,3 @@ static void rknpu_devfreq_sample
+-		delta = ktime_sub(snapshot, rknpu_dev->devfreq_last_busy[i]);
++		if (stat && core->devfreq_active)
++			rknpu_burst_account(core, now);
++		delta = ktime_sub(snapshot, rknpu_dev->devfreq_last_busy[i]);
+@@ -263 +520,2 @@ static int rknpu_devfreq_get_dev_status
+-	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct devfreq *df;
+@@ -268 +526,12 @@ static int rknpu_devfreq_get_dev_status
+-	stat->current_frequency = rknpu_dev->current_freq ?
++	/*
++	 * Only simple_ondemand samples last_status on this 7.3 device.
++	 * The validated governor always proceeds to target under df->lock.
++	 */
++	df = rknpu_dev->devfreq;
++	if (df && stat == &df->last_status) {
++		lockdep_assert_held(&df->lock);
++		rknpu_dev->ondemand_sample = true;
++		rknpu_sync_epoch(rknpu_dev, rknpu_active_epoch(df));
++	}
++
++	stat->current_frequency = rknpu_dev->current_freq ?
+@@ -297 +566,2 @@ static struct devfreq_dev_profile rknpu_
+-	.polling_ms = 100,
++	.polling_ms = 100,
++	.timer = DEVFREQ_TIMER_DELAYED,
+@@ -305 +575,2 @@ int rknpu_devfreq_init
+-	struct device *dev;
++	struct device *dev;
++	struct devfreq *df;
+@@ -350 +621,3 @@ int rknpu_devfreq_init
+-	rknpu_devfreq_profile.initial_freq = target_hz;
++	rknpu_devfreq_profile.initial_freq = target_hz;
++	rknpu_dev->ondemand.upthreshold = upthreshold;
++	rknpu_dev->ondemand.downdifferential = downdifferential;
+@@ -356,4 +629,3 @@ int rknpu_devfreq_init
+-	rknpu_dev->devfreq = devfreq_add_device(dev, &rknpu_devfreq_profile,
+-						DEVFREQ_GOV_PERFORMANCE,
+-						NULL);
+-	if (IS_ERR(rknpu_dev->devfreq)) {
++	df = devfreq_add_device(dev, &rknpu_devfreq_profile,
++				DEVFREQ_GOV_PERFORMANCE, &rknpu_dev->ondemand);
++	if (IS_ERR(df)) {
+@@ -361,2 +633 @@ int rknpu_devfreq_init
+-			     PTR_ERR(rknpu_dev->devfreq));
+-		rknpu_dev->devfreq = NULL;
++			     PTR_ERR(df));
+@@ -364,5 +635,5 @@ int rknpu_devfreq_init
+-		/*
+-		 * Device starts unpowered at probe time. Suspend devfreq monitor immediately
+-		 * so it only activates during active workload execution.
+-		 */
+-		devfreq_suspend_device(rknpu_dev->devfreq);
++		/* Both opens require facade_ready. Serialize publication with targets. */
++		devfreq_suspend_device(df);
++		mutex_lock(&df->lock);
++		rknpu_dev->devfreq = df;
++		mutex_unlock(&df->lock);
+@@ -382 +653,2 @@ void rknpu_devfreq_remove
+-	struct device *dev = rknpu_dev->cores[0].dev;
++	struct device *dev = rknpu_dev->cores[0].dev;
++	struct devfreq *df = rknpu_dev->devfreq;
+@@ -384,2 +656,4 @@ void rknpu_devfreq_remove
+-	if (rknpu_dev->devfreq) {
+-		devfreq_remove_device(rknpu_dev->devfreq);
++	if (df) {
++		/* DRM has drained submissions. Late GEM puts can still power up. */
++		mutex_lock(&rknpu_dev->power_lock);
++		mutex_lock(&df->lock);
+@@ -386 +660,5 @@ void rknpu_devfreq_remove
+-		rknpu_dev->devfreq = NULL;
++		rknpu_dev->devfreq = NULL;
++		mutex_unlock(&df->lock);
++		mutex_unlock(&rknpu_dev->power_lock);
++		devfreq_remove_device(df);
++		rknpu_devfreq_sample(rknpu_dev, NULL);
+@@ -399 +677,2 @@ int rknpu_devfreq_runtime_suspend
+-	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct devfreq *df;
+@@ -404,3 +683,6 @@ int rknpu_devfreq_runtime_suspend
+-	if (rknpu_dev->devfreq)
+-		devfreq_suspend_device(rknpu_dev->devfreq);
+-
++	df = rknpu_dev->devfreq;
++	if (df) {
++		devfreq_suspend_device(df);
++		mutex_lock(&df->lock);
++	}
++	rknpu_devfreq_sample(rknpu_dev, NULL);
+@@ -412 +694,3 @@ int rknpu_devfreq_runtime_suspend
+-		rknpu_opp_set_freq(rknpu_dev, RKNPU_FREQ_MIN);
++		rknpu_opp_set_freq(rknpu_dev, RKNPU_FREQ_MIN);
++	if (df)
++		mutex_unlock(&df->lock);
+@@ -419 +703,2 @@ int rknpu_devfreq_runtime_resume
+-	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct rknpu_device *rknpu_dev = dev_get_drvdata(dev);
++	struct devfreq *df;
+@@ -425 +710,4 @@ int rknpu_devfreq_runtime_resume
+-	/*
++	df = rknpu_dev->devfreq;
++	if (df)
++		mutex_lock(&df->lock);
++	/*
+@@ -433 +721,3 @@ int rknpu_devfreq_runtime_resume
+-		target_hz = (unsigned long)rknpu_target_freq_mhz * 1000000UL;
++		target_hz = (unsigned long)rknpu_target_freq_mhz * 1000000UL;
++	if (df && rknpu_poll_epoch(df) && rknpu_ondemand_opp(df, &target_hz))
++		target_hz = 0;
+@@ -438,3 +728,4 @@ int rknpu_devfreq_runtime_resume
+-
+-	if (rknpu_dev->devfreq)
+-		devfreq_resume_device(rknpu_dev->devfreq);
++	if (df) {
++		mutex_unlock(&df->lock);
++		devfreq_resume_device(df);
++	}
+--- a/src/rknpu_drv.c
++++ b/src/rknpu_drv.c
+@@ -387 +387,5 @@ static int rknpu_open
+-	fpriv = kzalloc(sizeof(*fpriv), GFP_KERNEL);
++	/* The render node precedes the power queues and devfreq registration. */
++	if (!smp_load_acquire(&rknpu_dev->facade_ready))
++		return -EAGAIN;
++
++	fpriv = kzalloc(sizeof(*fpriv), GFP_KERNEL);
+@@ -936 +940 @@ static int rknpu_probe
+-		WRITE_ONCE(rknpu_dev->facade_ready, true);
++		smp_store_release(&rknpu_dev->facade_ready, true);
+@@ -948 +952,2 @@ static int rknpu_probe
+-	if (drm_registered)
++	if (drm_registered) {
++		rknpu_drm_unplug(rknpu_dev);
+@@ -949 +954,2 @@ static int rknpu_probe
+-		rknpu_drm_remove(rknpu_dev);
++		rknpu_drm_remove(rknpu_dev);
++	}
+@@ -992 +998,2 @@ static void rknpu_remove
+-		if (READ_ONCE(rknpu_dev->facade_ready)) {
++		if (READ_ONCE(rknpu_dev->facade_ready)) {
++			WRITE_ONCE(rknpu_dev->facade_ready, false);
+@@ -1138 +1145,5 @@ static int rknpu_init
+-	int ret;
++	int ret;
++
++	ret = rknpu_devfreq_validate();
++	if (ret)
++		return ret;
+--- a/src/rknpu_job.c
++++ b/src/rknpu_job.c
+@@ -19 +19,2 @@
+-#include "rknpu_core.h"
++#include "rknpu_core.h"
++#include "rknpu_devfreq.h"
+@@ -311 +312,3 @@ static void rknpu_devfreq_stop
+-{
++{
++	if (core->devfreq_active)
++		rknpu_burst_account(core, now);
+@@ -1018 +1021,3 @@ static void rknpu_job_schedule
+-	spin_lock_irqsave(&rknpu_dev->irq_lock, flags);
++	/* Fence and domain waits can span a governor change. */
++	rknpu_devfreq_sync_policy(rknpu_dev);
++	spin_lock_irqsave(&rknpu_dev->irq_lock, flags);
+@@ -1152 +1157,3 @@ static int rknpu_job_recover_device
+-	}
++	}
++	rknpu_burst_reset(rknpu_dev, now);
++	rknpu_dev->reset_sample = true;
