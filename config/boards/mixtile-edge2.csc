@@ -6,11 +6,10 @@ BOOTCONFIG="mixtile-edge2-rk3568_defconfig"
 BOARD_MAINTAINER=""
 INTRODUCED="2024"
 KERNEL_TARGET="current,edge,vendor"
+KERNEL_TEST_TARGET="current"
 BOOT_FDT_FILE="rockchip/rk3568-mixtile-edge2.dtb"
 OVERLAY_PREFIX_BOARD="mixtile-edge2"
 IMAGE_PARTITION_TABLE="gpt"
-FULL_DESKTOP="yes"
-BOOT_LOGO="desktop"
 SRC_CMDLINE="earlycon=uart8250,mmio32,0xfe660000 loglevel=7 console=ttyS2,1500000" # for extlinux / EXT=u-boot-menu
 
 if [[ "${BRANCH}" != vendor* ]]; then
