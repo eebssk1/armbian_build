@@ -579,7 +579,22 @@ driver_aic8800() {
 		cp -R "${armbian_drivers_dir}"/aic8800/{Kconfig,Makefile,aic8800-sdk-fw.h,sdio,usb} \
 			"$kerneldir/drivers/net/wireless/aic8800_sdk"
 
-		process_patch_file "${SRC}/patch/misc/wireless-aic8800-sdio-strict-prototypes.patch" "applying"
+		local proto_patch="${SRC}/patch/misc/wireless-aic8800-sdio-strict-prototypes.patch"
+		local rx_file="drivers/net/wireless/aic8800_sdk/sdio/aic8800_fdrv/aicwf_rx_prealloc.c"
+		local proto_hunks reverse_status
+		if [[ ! -f $proto_patch || ! -s $proto_patch ]] || ! proto_hunks=$(grep -c '^@@ ' "$proto_patch") || [[ $proto_hunks != 2 ]]; then
+			exit_with_error "Expected two AIC8800 SDIO prototype fixes in $proto_patch"
+		fi
+		# Check both hunks without auto-reversing or accepting partial context.
+		local -a check=(patch --dry-run --force --fuzz=0 --input="$proto_patch")
+		if "${check[@]}" --reverse "$rx_file" >/dev/null; then
+			display_alert "AIC8800 SDIO prototypes already fixed" "$rx_file" "info"
+		else
+			reverse_status=$?
+			[[ $reverse_status == 1 ]] || exit_with_error "Cannot check AIC8800 SDIO prototypes in $rx_file (patch status $reverse_status)"
+			"${check[@]}" "$rx_file" || exit_with_error "Unexpected AIC8800 SDIO prototypes in $rx_file"
+			process_patch_file "$proto_patch" "applying"
+		fi
 
 		# Add to section Makefile. The Makefiles below it check the three Kconfig symbols.
 		echo "obj-y += aic8800_sdk/" >> "$kerneldir/drivers/net/wireless/Makefile"

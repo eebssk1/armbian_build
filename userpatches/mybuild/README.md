@@ -17,6 +17,11 @@
 本地复用时，按编译器选择 `MYBUILD_TUNE=clang` 或 `MYBUILD_TUNE=gcc`。
 自定义 `KERNEL_EXTRA_CFLAGS` 时，不指定 `MYBUILD_TUNE`。
 
+仅当目标编译器同时支持 `-Wstrict-prototypes` 和 `-Wdeprecated-non-prototype` 时，才将严格原型错误降为警告。
+探测失败时保持原有严格检查。无原型带参调用、原型错参和类型冲突仍报错。
+此规则仅适用于本板 current 内核 `drivers/` 下的内建和模块 C 对象。
+原生和新增驱动的旧式定义、声明均适用。外部模块不变。
+
 ## 仓库机密
 
 在 **Settings → Secrets and variables → Actions → Repository secrets** 添加以下六项。
