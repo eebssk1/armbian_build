@@ -1,0 +1,15 @@
+diff --git a/drivers/net/wireless/aic8800_sdk/sdio/aic8800_fdrv/aicwf_rx_prealloc.c b/drivers/net/wireless/aic8800_sdk/sdio/aic8800_fdrv/aicwf_rx_prealloc.c
+--- a/drivers/net/wireless/aic8800_sdk/sdio/aic8800_fdrv/aicwf_rx_prealloc.c
++++ b/drivers/net/wireless/aic8800_sdk/sdio/aic8800_fdrv/aicwf_rx_prealloc.c
+@@ -53,4 +53,4 @@
+-int aicwf_prealloc_init()
++int aicwf_prealloc_init(void)
+ {
+     struct rx_buff *rxbuff;
+     int i = 0;
+@@ -85,4 +85,4 @@
+-void aicwf_prealloc_exit()
++void aicwf_prealloc_exit(void)
+ {
+     struct rx_buff *rxbuff;
+     struct rx_buff *pos;

@@ -579,6 +579,8 @@ driver_aic8800() {
 		cp -R "${armbian_drivers_dir}"/aic8800/{Kconfig,Makefile,aic8800-sdk-fw.h,sdio,usb} \
 			"$kerneldir/drivers/net/wireless/aic8800_sdk"
 
+		process_patch_file "${SRC}/patch/misc/wireless-aic8800-sdio-strict-prototypes.patch" "applying"
+
 		# Add to section Makefile. The Makefiles below it check the three Kconfig symbols.
 		echo "obj-y += aic8800_sdk/" >> "$kerneldir/drivers/net/wireless/Makefile"
 
